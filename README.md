@@ -1,6 +1,14 @@
 # SlotServer
 
-SlotServerのリポジトリです。現在は初期段階で、実装はまだありません。
+「スロットじじい」の台を全ユーザーで共有するサーバーです。PHP版（`php/`）と、同じ動きをする手元用のPython版（`python/`）があります。
+
+## テスト
+
+PHP、Python、Node.jsが必要です。
+
+```
+node tests/test_slot_server.cjs
+```
 
 ## ブランチ
 
