@@ -62,6 +62,12 @@ async function check(name, start, release) {
     assert(b.machine.mine && b.machine.state.mode === 'B' && b.machine.stat.games === 12 && b.player === null, 'next player continues the machine: ' + JSON.stringify(b));
     assert.equal((await api(1, 'POST', 'save', body())).status, 409, 'old lease is gone');
     assert.deepEqual((await api(1, 'GET', 'hall')).json.machines.filter(m => m.user).map(m => [m.no, m.user, m.me]), [[10, 'ボブ', false], [20, 'アキ', true]]);
+    // 大当たりの知らせの間隔は、ユーザーごとに数える。台を移っても10秒以内の2つ目は知らせず、ほかの人の分と、10秒を過ぎた分は知らせる
+    const won = s => sql(db, "UPDATE wins SET created_at = CAST(strftime('%s','now') AS INTEGER) - ?", s), list = () => sql(db, 'SELECT no, user_id, type FROM wins ORDER BY id');
+    const hit = async (id, no, lease) => assert.equal((await api(id, 'POST', 'save', body({ no, lease, win: 'reg' }))).status, 200);
+    won(0); await hit(1, 20, a2.lease); assert.deepEqual(list(), [[10, 1, 'big']], 'same user on another machine within 10 seconds');
+    won(0); await hit(2, 10, b.lease); assert.deepEqual(list(), [[10, 1, 'big'], [10, 2, 'reg']], 'another user on the same machine');
+    won(11); await hit(1, 20, a2.lease); assert.deepEqual(list(), [[10, 1, 'big'], [10, 2, 'reg'], [20, 1, 'reg']], 'same user after 10 seconds');
     // 解放：本人だけ
     await api(1, 'POST', 'release', { no: 10, lease: b.lease });
     assert.equal((await api(1, 'GET', 'machine?no=10&since=1&lease=')).json.machine.user, 'ボブ', 'others cannot release');
