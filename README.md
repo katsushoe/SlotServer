@@ -45,7 +45,7 @@ WonderDungeon では `api/slot/` の下に置かれ、すべてログイン（`X
 ## 定期処理（Cron）
 
 ```cron
-* * * * * php /opt/SlotServer/php/cron.php /var/lib/wonderdungeon/slot.db
+* * * * * php /srv/wonderdungeon/SlotServer/php/cron.php /var/lib/wonderdungeon/prod/slot.db
 ```
 
 データベースを読み書きできるユーザー（PHP-FPM と同じユーザー）で動かします。場所は環境変数 `SLOT_DB` でも渡せます。ファイルが無い時はエラーで終わり、新しくは作りません。
