@@ -2,8 +2,7 @@
 // スロットじじいの台を全ユーザーで共有するサーバーの本体（PHP 8.0 以上）。
 // 台ごとの設定・モード・カウンタ・履歴と、ユーザーごとのプレイデータを、ゲームとは別の SQLite ファイルに保存する。
 // 手持ちのメダル（コイン）の枚数は保存しない。仕様：README.md
-// ユーザーの確認（ログイン）は呼び出し側（WonderDungeon の server/slot.php）が行い、確かめたユーザーの ID と名前を渡す。
-// 手元用の python/slot_server.py も同じ動きをする。片方を変えたら、もう片方も直す（tests/test_slot_server.cjs が両方を同じ手順で確かめる）
+// ユーザーの確認（ログイン）は呼び出し側（WonderDungeon の server/slot.php と、手元用の tools/slot_worker.php）が行い、確かめたユーザーの ID と名前を渡す。
 declare(strict_types=1);
 
 final class SlotServer {
