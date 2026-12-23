@@ -1,5 +1,5 @@
-// SlotServer のテスト。PHP 版と Python 版を、使い捨てのデータベースで起動し、同じ手順で確かめる。
-// 実行: node tests/test_slot_server.cjs（php・python が必要）
+// SlotServer のテスト。使い捨てのデータベースで起動して確かめる。
+// 実行: node tests/test_slot_server.cjs（php と、データベースの確認に使う python が必要）
 const { spawn, execFileSync, spawnSync } = require('node:child_process');
 const fs = require('node:fs'), os = require('node:os'), path = require('node:path'), net = require('node:net'), assert = require('node:assert/strict');
 const root = path.resolve(__dirname, '..'), dir = fs.mkdtempSync(path.join(os.tmpdir(), 'slot-server-'));
@@ -118,10 +118,7 @@ async function maintenance(name, db, start, release, sets) {
 (async () => {
   const opt = env => ({ cwd: root, env, stdio: ['ignore', 'ignore', 'pipe'] });
   const count = s => +(/(\d+)台/.exec(s) || [0, 0])[1];
-  await Promise.all([
-    check('php', (port, env) => spawn('php', ['-S', `127.0.0.1:${port}`, 'tests/router.php'], opt(env)), env => count(execFileSync('php', ['php/cron.php', env.SLOT_DB], { cwd: root, env }).toString())),
-    check('python', (port, env) => spawn('python', ['tests/server.py', String(port)], opt(env)), env => +execFileSync('python', ['-c', 'import sys,os;sys.path.insert(0,"python");import slot_server;s=slot_server.SlotStore(os.environ["SLOT_DB"]);s.reset_if_due();print(s.release_idle())'], { cwd: root, env }).toString()),
-  ]);
+  await check('php', (port, env) => spawn('php', ['-S', `127.0.0.1:${port}`, 'tests/router.php'], opt(env)), env => count(execFileSync('php', ['php/cron.php', env.SLOT_DB], { cwd: root, env }).toString()));
   const wrong = path.join(dir, 'nothing.db'), r = spawnSync('php', ['php/cron.php', wrong], { cwd: root });
   assert(r.status === 1 && !fs.existsSync(wrong), 'a wrong path is an error and creates nothing');
   await delay(300); fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });

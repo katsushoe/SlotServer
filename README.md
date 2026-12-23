@@ -7,12 +7,11 @@
 
 | ファイル | 内容 |
 | --- | --- |
-| `php/SlotServer.php` | 本体（公開版）。`(new SlotServer($db))->handle($method, $route, $body, ['id' => …, 'name' => …])` が `[状態コード, 返す内容]` を返す |
+| `php/SlotServer.php` | 本体（公開版と、手元で遊ぶ時の `tools/serve.py` の両方で使う）。`(new SlotServer($db))->handle($method, $route, $body, ['id' => …, 'name' => …])` が `[状態コード, 返す内容]` を返す |
 | `php/cron.php` | Cron で1分ごとに動かす定期処理（全体リセットと、台の解放） |
-| `python/slot_server.py` | 同じ動きの Python 版（手元で遊ぶ時の `tools/serve.py` 用）。定期処理は内部で60秒ごとに動く |
-| `tests/test_slot_server.cjs` | PHP 版と Python 版を同じ手順で確かめるテスト |
+| `tests/test_slot_server.cjs` | API・定期処理・メンテナンスを確かめるテスト |
 
-直接の公開用の入口はありません。WonderDungeon の `server/slot.php` が `api/slot/…` を受けて呼びます。
+直接の公開用の入口はありません。WonderDungeon の `server/slot.php`（公開版）と `tools/slot_worker.php`（手元用）が `api/slot/…` を受けて呼びます。
 
 ## API
 
@@ -45,7 +44,7 @@ WonderDungeon では `api/slot/` の下に置かれ、すべてログイン（`X
 ## 定期処理（Cron）
 
 ```cron
-* * * * * php /opt/SlotServer/php/cron.php /var/lib/wonderdungeon/slot.db
+* * * * * php /srv/wonderdungeon/SlotServer/php/cron.php /var/lib/wonderdungeon/prod/slot.db
 ```
 
 データベースを読み書きできるユーザー（PHP-FPM と同じユーザー）で動かします。場所は環境変数 `SLOT_DB` でも渡せます。ファイルが無い時はエラーで終わり、新しくは作りません。
@@ -61,7 +60,7 @@ Cron が止まっていても、次に API が呼ばれた時に全体リセッ�
 node tests/test_slot_server.cjs
 ```
 
-PHP と Python が必要です。使い捨てのデータベースを使います。`SLOT_IDLE`（解放までの秒数）と `SLOT_MAINTENANCE`（例 `0-9`、`0-0` で無し）は、テスト用の環境変数です。
+PHP と、データベースの確認に使う Python が必要です。使い捨てのデータベースを使います。`SLOT_IDLE`（解放までの秒数）と `SLOT_MAINTENANCE`（例 `0-9`、`0-0` で無し）は、テスト用の環境変数です。
 
 ## ブランチ
 
