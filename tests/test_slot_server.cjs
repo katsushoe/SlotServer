@@ -49,8 +49,13 @@ async function check(name, start, release) {
     assert.deepEqual(news.wins, [{ id: 1, no: 10, name: 'アキ', type: 'big' }]); assert.equal(news.last, 1);
     assert.deepEqual((await api(2, 'GET', 'machine?no=1&since=1&lease=')).json.wins, []);
     assert.equal((await api(3, 'GET', 'machine?no=1&since=-1&lease=')).json.wins.length, 1, 'recent news on opening');
+    // 貯まったボーナスの数（stock）には上限が無い
+    for (const stock of [0, 5, 6, 7, 100]) {
+      assert.equal((await api(1, 'POST', 'save', body({ state: state({ stock }) }))).status, 200, 'stock ' + stock);
+      assert.equal((await api(1, 'GET', `machine?no=10&since=1&lease=${a.lease}`)).json.machine.state.stock, stock);
+    }
     // おかしな値は受け付けない
-    for (const [what, bad] of Object.entries({ mode: { state: state({ mode: 'Z' }) }, stock: { state: state({ stock: 6 }) }, bonus: { state: state({ bonus: { type: 'big', left: 61, pay: 0 } }) }, games: { stat: stat({ games: -1 }) }, text: { stat: stat({ diff: '1' }) },
+    for (const [what, bad] of Object.entries({ mode: { state: state({ mode: 'Z' }) }, stock: { state: state({ stock: -1 }) }, 'fractional stock': { state: state({ stock: 1.5 }) }, 'text stock': { state: state({ stock: '7' }) }, bonus: { state: state({ bonus: { type: 'big', left: 61, pay: 0 } }) }, games: { stat: stat({ games: -1 }) }, text: { stat: stat({ diff: '1' }) },
       days: { stat: stat({ days: Array(8).fill(stat().days[0]) }) }, pts: { stat: stat({ days: [{ ...stat().days[0], pts: ['x'] }] }) }, log: { stat: stat({ log: [{ d: 1, g: 1, t: '<b>' }] }) }, player: { player: null }, win: { win: 'jackpot' } }))
       assert.equal((await api(1, 'POST', 'save', body(bad))).status, 422, 'rejects ' + what);
     for (const no of [0, 101, 'x', null]) assert.equal((await api(1, 'POST', 'start', { no })).status, 400, 'no ' + no);

@@ -79,7 +79,8 @@ SQL);
         if (!is_array($s) || !in_array($s['mode'] ?? null, ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I'], true)) return null;
         $out = ['mode' => $s['mode'], 'loop' => $s['loop'] ?? null, 'flag' => $s['flag'] ?? null, 'bonus' => null, 'jiji' => !empty($s['jiji'])];
         if (!in_array($out['loop'], [null, 'H', 'I'], true) || !in_array($out['flag'], [null, 'big', 'reg'], true)) return null;
-        foreach (['stock' => 5, 'd' => 32, 'hit' => 32, 'through' => 7, 'since' => 1000000, 'stay' => 1000000] as $k => $max) {
+        // stock（貯まったボーナスの数）には上限が無い
+        foreach (['stock' => PHP_INT_MAX, 'd' => 32, 'hit' => 32, 'through' => 7, 'since' => 1000000, 'stay' => 1000000] as $k => $max) {
             $out[$k] = $s[$k] ?? 0;
             if (!self::int($out[$k], 0, $max)) return null;
         }
