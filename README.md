@@ -88,12 +88,13 @@ WonderDungeon では `api/slot/` の下に置かれ、すべてログイン（`X
 
 ### プレイ時間と滞在時間（`sits`・`play_times`）
 
-管理画面は、`SELECT * FROM play_times` でユーザーごとの合計を読めます。
+管理画面は、`SELECT * FROM play_times` でユーザーごとの合計を読めます。1人分は `WHERE user_id = ?`、プレイ回数の順位は `ORDER BY sits DESC` です。
 
 | `play_times` の列 | 内容 |
 | --- | --- |
 | `user_id`・`name` | ユーザーIDと、最後に座った時の名前 |
-| `sits`・`levers` | 座った回数と、レバーを引いた回数（ボーナス中とリプレイも含む） |
+| `sits`・`sits_today` | プレイ回数（台を占有した回数）の、総回数と当日分（日本時間の0時から）。占有したまま同じ台に座り直しても、増えない |
+| `levers` | レバーを引いた回数（ボーナス中とリプレイも含む） |
 | `play_seconds` | プレイ時間（秒）。レバーの回数×4 |
 | `stay_seconds` | 滞在時間（秒）。台に座ってから空くまでの合計。座っている間は、今までの時間を含む |
 | `last_start_at`・`seated` | 最後に座った時刻と、今座っているか（1・0） |

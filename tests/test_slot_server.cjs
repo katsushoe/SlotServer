@@ -96,7 +96,7 @@ async function check(name, start, release) {
     assert.equal((await api(1, 'GET', 'machine?no=10&since=1&lease=')).json.machine.user, null);
     // 着席の記録：座ってから空くまで。台を移る・本人が空ける・管理画面が DB を直接書き換えて空ける、のどれでも閉じる
     const sits = () => sql(db, 'SELECT no, user_id, end_at IS NULL, levers FROM sits ORDER BY id').filter(r => r[0] === 10 || r[0] === 20);
-    assert.deepEqual(sits().map(r => r.slice(0, 3)), [[10, 1, 0], [10, 1, 0], [20, 1, 1], [10, 2, 0]]); assert.equal(sits()[0][3], 3, 'levers come from the total games of the day, not the number of saves');
+    assert.deepEqual(sits().map(r => r.slice(0, 3)), [[10, 1, 0], [20, 1, 1], [10, 2, 0]], 'sitting again on the same machine is the same play'); assert.equal(sits()[0][3], 3, 'levers come from the total games of the day, not the number of saves');
     // 解放処理：40分ちょうどまでは残り、超えると空く。遊ぶと数え直す
     const age = s => sql(db, 'UPDATE machines SET played_at = CAST(strftime(\'%s\',\'now\') AS INTEGER) - ? WHERE no = 20', s), user = async () => (await api(1, 'GET', 'machine?no=20&since=1&lease=')).json.machine.user;
     age(2390); assert.equal(release(env), 0); assert.equal(await user(), 'アキ', 'kept until 40 minutes');
@@ -108,7 +108,15 @@ async function check(name, start, release) {
     sql(db, 'UPDATE sits SET start_at = start_at - 100 WHERE no = 30'); sql(db, 'UPDATE machines SET user_id = NULL, user_name = NULL, lease = NULL, played_at = NULL WHERE no = 30');
     const d = (await api(3, 'POST', 'start', { no: 30 })).json; sql(db, 'UPDATE sits SET start_at = start_at - 50 WHERE no = 30 AND end_at IS NULL');
     const [t] = sql(db, 'SELECT name, sits, levers, play_seconds, stay_seconds, seated FROM play_times WHERE user_id = 3'); assert.deepEqual([...t.slice(0, 4), t[5]], ['<b>', 2, 12, 48, 1]); assert(t[4] >= 150 && t[4] < 165, 'stay ' + t[4]);
+    // プレイ回数（台を占有した回数）：昨日の分は、総回数にだけ入る。ユーザーID で1人分を引ける
+    const count = () => sql(db, 'SELECT sits, sits_today FROM play_times WHERE user_id = 3'); assert.deepEqual(count(), [[2, 2]]);
+    assert.equal((await api(3, 'POST', 'save', { ...body(), no: 30, lease: d.lease, stat: days(16) })).status, 200); assert.deepEqual(count(), [[2, 2]], 'a lever is not a play');
+    sql(db, 'UPDATE sits SET start_at = start_at - 86400, end_at = end_at - 86400 WHERE no = 30 AND end_at IS NOT NULL'); assert.deepEqual(count(), [[2, 1]]);
+    assert.match(JSON.stringify(sql(db, 'EXPLAIN QUERY PLAN SELECT * FROM play_times WHERE user_id = 3')), /SEARCH sits USING INDEX sits_user/);
     await api(3, 'POST', 'release', { no: 30, lease: d.lease });
+    // 350bb45 の版で作ったデータベース：記録を残したまま、集計だけを作り直す
+    const kept = sql(db, 'SELECT * FROM sits'); sql(db, 'DROP INDEX sits_user'); sql(db, 'DROP VIEW play_times'); sql(db, 'CREATE VIEW play_times AS SELECT user_id FROM sits'); sql(db, 'PRAGMA user_version = 2');
+    await api(3, 'GET', 'hall'); assert.deepEqual(count(), [[2, 1]]); assert.deepEqual(sql(db, 'SELECT * FROM sits'), kept);
     // 解放処理が止まっていても、40分を過ぎた台には座れる
     await api(1, 'POST', 'start', { no: 20 }); age(2405); assert.equal((await api(2, 'POST', 'start', { no: 20 })).status, 200);
     // 同時に押しても、座れるのは1人だけ

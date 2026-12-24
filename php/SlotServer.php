@@ -49,27 +49,34 @@ SQL);
     // 表の作り替え。前からのデータベースにも、1回だけ行う（済んだ番号は user_version）
     private function migrate(): void {
         $version = fn(): int => (int)$this->row('PRAGMA user_version')['user_version'];
-        if ($version() >= 2) return;
+        if ($version() >= 3) return;
         $this->tx(function () use ($version): void {
             $v = $version(); // 同時に来た別の要求が済ませていれば、何もしない
+            $now = "CAST(strftime('%s', 'now') AS INTEGER)"; $pace = self::PACE;
             if ($v < 1) { // 大当たりの記録に、詳しい内容の列を加える。前からの記録では空欄（NULL）になる
                 foreach (['setting INTEGER', 'pay INTEGER', 'ended_at INTEGER', 'cause TEXT', 'mode TEXT'] as $col) $this->db->exec("ALTER TABLE wins ADD COLUMN $col");
                 $this->db->exec('CREATE INDEX IF NOT EXISTS wins_created ON wins(created_at)'); // 記録が増えても、知らせの検索を遅くしない
             }
-            if ($v < 2) { // 着席の記録（1行が、座ってから空くまで）と、ユーザーごとの集計 play_times。台は管理画面からも空けられるので、時刻はトリガーで付ける
-                $now = "CAST(strftime('%s', 'now') AS INTEGER)"; $pace = self::PACE;
+            if ($v < 2) { // 着席の記録（1行が、座ってから空くまで）。台は管理画面からも空けられるので、時刻はトリガーで付ける
                 $this->db->exec('CREATE TABLE sits(id INTEGER PRIMARY KEY AUTOINCREMENT, no INTEGER NOT NULL, user_id INTEGER NOT NULL, name TEXT NOT NULL, start_at INTEGER NOT NULL, end_at INTEGER, levers INTEGER NOT NULL DEFAULT 0)');
                 $this->db->exec('CREATE UNIQUE INDEX sits_open ON sits(no) WHERE end_at IS NULL');
                 $this->db->exec("INSERT INTO sits(no, user_id, name, start_at) SELECT no, user_id, COALESCE(user_name, ''), COALESCE(played_at, $now) FROM machines WHERE lease IS NOT NULL"); // いま座っている人は、最後のゲームから数える
-                $this->db->exec("CREATE TRIGGER sits_lease AFTER UPDATE OF lease ON machines WHEN OLD.lease IS NOT NEW.lease BEGIN
+            }
+            if ($v < 3) { // 着席の時刻を付けるトリガーと、ユーザーごとの集計。プレイ回数は台を占有した回数、プレイ時間はレバーの回数×4秒、滞在時間は座ってから空くまで（座っている間は今まで）の合計。
+                // 同じ人が、占有したまま同じ台に座り直した時（画面の開き直しなど）は、1回の占有の続きとする
+                $this->db->exec('DROP TRIGGER IF EXISTS sits_lease');
+                $this->db->exec("CREATE TRIGGER sits_lease AFTER UPDATE OF lease ON machines WHEN (OLD.lease IS NULL) <> (NEW.lease IS NULL) OR OLD.user_id IS NOT NEW.user_id BEGIN
                     UPDATE sits SET end_at = $now WHERE no = OLD.no AND end_at IS NULL;
                     INSERT INTO sits(no, user_id, name, start_at) SELECT NEW.no, NEW.user_id, COALESCE(NEW.user_name, ''), $now WHERE NEW.lease IS NOT NULL;
                 END");
-                // プレイ時間はレバーの回数×4秒、滞在時間は座ってから空くまで（座っている間は今まで）の合計
-                $this->db->exec("CREATE VIEW play_times AS SELECT user_id, (SELECT name FROM sits AS s WHERE s.user_id = sits.user_id ORDER BY id DESC LIMIT 1) AS name, COUNT(*) AS sits, SUM(levers) AS levers,
+                // 当日（日本時間）の分は、座った日で数える（0時の全体リセットで必ず席が空くので、日をまたぐ着席は無い）
+                $today = "(start_at + 32400) / 86400 = ($now + 32400) / 86400";
+                $this->db->exec('CREATE INDEX sits_user ON sits(user_id, id)'); // ユーザーID での検索用
+                $this->db->exec('DROP VIEW IF EXISTS play_times');
+                $this->db->exec("CREATE VIEW play_times AS SELECT user_id, (SELECT name FROM sits AS s WHERE s.user_id = sits.user_id ORDER BY id DESC LIMIT 1) AS name, COUNT(*) AS sits, SUM($today) AS sits_today, SUM(levers) AS levers,
                     SUM(levers) * $pace AS play_seconds, SUM(MAX(0, COALESCE(end_at, $now) - start_at)) AS stay_seconds, MAX(start_at) AS last_start_at, MAX(end_at IS NULL) AS seated FROM sits GROUP BY user_id");
             }
-            $this->db->exec('PRAGMA user_version = 2');
+            $this->db->exec('PRAGMA user_version = 3');
         });
     }
     // レバーの回数を、いまの着席の記録に加える
@@ -250,7 +257,7 @@ SQL);
         $ok = $this->tx(function () use ($no, $id, $name, $lease, $v2, $old): bool {
             $m = $this->row('SELECT * FROM machines WHERE no = ?', [$no]);
             if ($m['lease'] !== null && (int)$m['user_id'] !== $id) return false;
-            $this->run('UPDATE machines SET ' . self::FREE . ' WHERE user_id = ?', [$id]); // 座れるのは1人1台
+            $this->run('UPDATE machines SET ' . self::FREE . ' WHERE user_id = ? AND no <> ?', [$id, $no]); // 座れるのは1人1台
             $this->run('UPDATE machines SET user_id = ?, user_name = ?, lease = ?, played_at = ? WHERE no = ?', [$id, $name, $lease, time(), $no]);
             // 前に座っていた人の、ゲームの途中（目押し・リプレイ・未告知）は引き継がない
             $s = json_decode($m['state'], true) ?: [];
