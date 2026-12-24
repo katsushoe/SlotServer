@@ -1,9 +1,10 @@
 <?php
 // スロットじじいの台を全ユーザーで共有するサーバーの本体（PHP 8.0 以上）。
 // 台ごとの設定・モード・カウンタ・履歴と、ユーザーごとのプレイデータを、ゲームとは別の SQLite ファイルに保存する。
-// 手持ちのメダル（コイン）の枚数は保存しない。仕様：README.md
+// 抽選（SlotEngine.php）もここで行い、画面には決まった結果だけを渡す。手持ちのメダル（コイン）の枚数は保存しない。仕様：README.md
 // ユーザーの確認（ログイン）は呼び出し側（WonderDungeon の server/slot.php と、手元用の tools/slot_worker.php）が行い、確かめたユーザーの ID と名前を渡す。
 declare(strict_types=1);
+require_once __DIR__ . '/SlotEngine.php';
 
 final class SlotServer {
     public const MACHINES = 100;       // 台の数（001〜100）
@@ -12,10 +13,17 @@ final class SlotServer {
     public const MAINTENANCE = '0-9';  // メンテナンスの時間（日本時間の何時から何時まで。テストでは環境変数 SLOT_MAINTENANCE で変えられ、'0-0' で無し）
     private const NEWS = 600;          // 画面を開いた時にテロップへ流す、過去の大当たりの範囲（秒）
     private const WIN_GAP = 10;        // 同じユーザーの大当たりの知らせは、この秒数に1回まで（本物のボーナスは、必ずこれより長く間が空く）
+    private const PACE = 4;            // 1ゲームの最短の秒数（平均）。先に送る分のために、1ゲームの余裕を持たせる（テストでは環境変数 SLOT_PACE で変えられる）
+    // state に入る、spin で遊ぶ台だけの項目：n 最後の通し番号、last その返事、prev 仮に確定した前のゲーム、next 次のゲームの受付の基準の時刻（ほかは SlotEngine::MACHINE）。
+    // n があるのが、v=2 で座った台。座り直すと、すべて消す
+    private const SPIN = ['n' => 1, 'last' => 1, 'prev' => 1, 'next' => 1, 'quiet' => 1, 'free' => 1, 'heaven' => 1];
     private const FREE = 'user_id = NULL, user_name = NULL, lease = NULL, played_at = NULL';
     private PDO $db;
+    private bool $debug;
 
-    public function __construct(string $path) {
+    // $debug：デバッグモード（手元用）。台の中身を返し、DEBUGメニュー（boost）を受け付ける。公開版では渡さない
+    public function __construct(string $path, bool $debug = false) {
+        $this->debug = $debug;
         if (!is_dir(dirname($path))) mkdir(dirname($path), 0770, true);
         $this->db = new PDO('sqlite:' . $path, null, null, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION, PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC]);
         $this->db->exec('PRAGMA busy_timeout=10000');
@@ -120,15 +128,38 @@ SQL);
     }
 
     // ---------- 返す内容 ----------
-    // 台の様子。設定・モードなどの中身は、いま座っている本人（lease が合う）にだけ返す
-    private function view(int $no, string $lease, int $userId): array {
+    // 台の様子。続きは、いま座っている本人（lease が合う）にだけ返す。$v2：新しい版のゲーム。設定・モードなどの中身を返さず、画面に出す様子（after）と通し番号（n。v=2 で座った台でなければ null）を返す
+    private function view(int $no, string $lease, int $userId, bool $v2): array {
         $m = $this->row('SELECT * FROM machines WHERE no = ?', [$no]);
         $graph = json_decode($m['graph'], true) ?: [];
         $me = $m['lease'] !== null && (int)$m['user_id'] === $userId;
         $out = ['no' => $no, 'user' => $m['user_name'], 'me' => $me, 'mine' => $me && $lease !== '' && hash_equals($m['lease'], $lease),
             'stat' => ['games' => (int)$m['games'], 'big' => (int)$m['big'], 'reg' => (int)$m['reg'], 'diff' => $graph['diff'] ?? 0, 'days' => $graph['days'] ?? [], 'log' => json_decode($m['log'], true) ?: []]];
-        if ($out['mine']) $out += ['set' => (int)$m['setting'], 'state' => ['mode' => $m['mode']] + (json_decode($m['state'], true) ?: []) + ['stockLoop' => 0]];
-        return $out;
+        if (!$out['mine']) return $out;
+        $s = json_decode($m['state'], true) ?: [];
+        if (!$v2) return $out + ['set' => (int)$m['setting'], 'state' => ['mode' => $m['mode']] + array_diff_key($s, self::SPIN) + ['stockLoop' => 0]];
+        $e = self::engine($m, $s);
+        return $out + ['n' => $s['n'] ?? null, 'after' => $e->after()] + ($this->debug ? ['debug' => $e->debug()] : []);
+    }
+    // 台の行から、抽選を行う SlotEngine を作る
+    private static function engine(array $m, array $s, ?array $player = null): SlotEngine {
+        $graph = json_decode($m['graph'], true) ?: [];
+        return new SlotEngine((int)$m['setting'], ['mode' => $m['mode'], 'stat' => ['games' => (int)$m['games'], 'big' => (int)$m['big'], 'reg' => (int)$m['reg'], 'diff' => $graph['diff'] ?? 0, 'days' => $graph['days'] ?? [], 'log' => json_decode($m['log'], true) ?: []],
+            'player' => $player ?? SlotEngine::STAT] + $s, $s['prev'] ?? null);
+    }
+    // SlotEngine の台を保存する。$extra：n・last・prev・next
+    private function store(int $no, SlotEngine $e, array $extra): void {
+        $m = $e->m; $stat = $m['stat'];
+        $this->run('UPDATE machines SET mode = ?, state = ?, games = ?, big = ?, reg = ?, graph = ?, log = ? WHERE no = ?', [$m['mode'], json_encode(array_diff_key($m, ['mode' => 1, 'stat' => 1, 'player' => 1]) + $extra),
+            $stat['games'], $stat['big'], $stat['reg'], json_encode(['diff' => $stat['diff'], 'days' => $stat['days']]), json_encode($stat['log']), $no]);
+    }
+    private function savePlayer(int $id, string $name, array $stat): void {
+        $this->run('INSERT INTO players(user_id, name, stat, updated_at) VALUES(?, ?, ?, ?) ON CONFLICT(user_id) DO UPDATE SET name = excluded.name, stat = excluded.stat, updated_at = excluded.updated_at', [$id, $name, json_encode($stat), time()]);
+    }
+    // 大当たりを全員に知らせる
+    private function news(int $no, int $id, string $name, string $type, int $games): void {
+        if (!$this->row('SELECT id FROM wins WHERE user_id = ? AND created_at > ?', [$id, time() - self::WIN_GAP]))
+            $this->run('INSERT INTO wins(no, user_id, name, type, games, created_at) VALUES(?, ?, ?, ?, ?, ?)', [$no, $id, $name, $type, $games, time()]);
     }
     private function player(int $userId): ?array {
         $p = $this->row('SELECT stat FROM players WHERE user_id = ?', [$userId]);
@@ -136,7 +167,8 @@ SQL);
     }
 
     // API。$b は GET なら問い合わせの引数、POST なら本文の JSON、$u は確かめ済みのユーザー ['id' => 番号, 'name' => 名前]。[状態コード, 返す内容] を返す
-    // hall 全部の台の回数と使っている人、machine 1台の様子と新しい大当たり、start プレイ開始、save 1ゲームごとの保存、release 解放
+    // hall 全部の台の回数と使っている人、machine 1台の様子と新しい大当たり、start プレイ開始、spin 1ゲームの抽選と保存、release 解放、rules 確率表。
+    // save は、抽選を画面で行う古い版（0.1.17.0 まで）の1ゲームごとの保存。新しい版は start と machine に v=2 を付け、その台は spin だけを受け付ける
     public function handle(string $method, string $route, $b, array $u): array {
         $id = (int)$u['id'];
         $this->resetIfDue();
@@ -145,53 +177,110 @@ SQL);
             return [200, ['maintenance' => $closed, 'closeIn' => self::closeIn(), 'machines' => array_map(fn($m) => ['no' => (int)$m['no'], 'games' => (int)$m['games'], 'big' => (int)$m['big'], 'reg' => (int)$m['reg'], 'user' => $m['user_name'],
                 'me' => $m['lease'] !== null && (int)$m['user_id'] === $id], $this->rows('SELECT no, games, big, reg, user_id, user_name, lease FROM machines ORDER BY no'))]];
         }
+        if ($method === 'GET' && $route === 'rules') return [200, SlotEngine::RULES];
         $no = is_array($b) ? filter_var($b['no'] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1, 'max_range' => self::MACHINES]]) : false;
         if (!$no) return [400, ['error' => 'no']];
         $lease = is_string($b['lease'] ?? null) ? $b['lease'] : '';
-        if ($closed && ($route === 'start' || $route === 'save')) return [503, ['error' => 'maintenance']];
+        $v2 = in_array($b['v'] ?? null, [2, '2'], true);
+        if ($closed && in_array($route, ['start', 'save', 'spin'], true)) return [503, ['error' => 'maintenance']];
         switch ("$method $route") {
-            case 'GET machine': return $this->machine($no, $lease, $id, preg_match('/^[0-9]{1,15}$/', (string)($b['since'] ?? '')) ? (int)$b['since'] : -1);
-            case 'POST start': return $this->start($no, $id, (string)$u['name']);
+            case 'GET machine': return $this->machine($no, $lease, $id, preg_match('/^[0-9]{1,15}$/', (string)($b['since'] ?? '')) ? (int)$b['since'] : -1, $v2);
+            case 'POST start': return $this->start($no, $id, (string)$u['name'], $v2, $b['player'] ?? null);
+            case 'POST spin': return $this->spin($no, $lease, $id, $b);
             case 'POST save': return $this->save($no, $lease, $id, (string)$u['name'], $b);
-            case 'POST release':
-                $this->run('UPDATE machines SET ' . self::FREE . ' WHERE no = ? AND user_id = ? AND lease = ?', [$no, $id, $lease]);
-                return [200, null];
+            case 'POST release': return $this->release($no, $lease, $id, $b);
         }
         return [404, ['error' => 'not found']];
     }
-    private function machine(int $no, string $lease, int $id, int $since): array {
+    private function machine(int $no, string $lease, int $id, int $since, bool $v2): array {
         $rows = $since < 0 ? $this->rows('SELECT * FROM (SELECT * FROM wins WHERE created_at >= ? ORDER BY id DESC LIMIT 5) ORDER BY id', [time() - self::NEWS])
             : $this->rows('SELECT * FROM wins WHERE id > ? ORDER BY id LIMIT 20', [$since]);
         $wins = array_map(fn($w) => ['id' => (int)$w['id'], 'no' => (int)$w['no'], 'name' => $w['name'], 'type' => $w['type']], $rows);
         $last = $wins ? end($wins)['id'] : ($since < 0 ? (int)$this->row('SELECT COALESCE(MAX(id), 0) AS n FROM wins')['n'] : $since);
-        return [200, ['maintenance' => self::maintenance()[0], 'closeIn' => self::closeIn(), 'machine' => $this->view($no, $lease, $id), 'player' => $this->player($id), 'wins' => $wins, 'last' => $last]];
+        return [200, ['maintenance' => self::maintenance()[0], 'closeIn' => self::closeIn(), 'machine' => $this->view($no, $lease, $id, $v2), 'player' => $this->player($id), 'wins' => $wins, 'last' => $last]];
     }
-    private function start(int $no, int $id, string $name): array {
+    // $old：ゲームのセーブに残る、前からの累計（v=2 だけ）。サーバーに累計が無い人の分だけ引き継ぐ
+    private function start(int $no, int $id, string $name, bool $v2, $old): array {
+        if (!$v2) $old = null;
+        if ($old !== null && !($old = self::stat($old))) return [422, ['error' => 'invalid']];
         $this->releaseIdle(); // Cron が止まっていても、40分を過ぎた台には座れるようにする
         $lease = bin2hex(random_bytes(16));
-        $ok = $this->tx(function () use ($no, $id, $name, $lease): bool {
-            $m = $this->row('SELECT user_id, lease FROM machines WHERE no = ?', [$no]);
+        $ok = $this->tx(function () use ($no, $id, $name, $lease, $v2, $old): bool {
+            $m = $this->row('SELECT * FROM machines WHERE no = ?', [$no]);
             if ($m['lease'] !== null && (int)$m['user_id'] !== $id) return false;
             $this->run('UPDATE machines SET ' . self::FREE . ' WHERE user_id = ?', [$id]); // 座れるのは1人1台
             $this->run('UPDATE machines SET user_id = ?, user_name = ?, lease = ?, played_at = ? WHERE no = ?', [$id, $name, $lease, time(), $no]);
+            // 前に座っていた人の、ゲームの途中（目押し・リプレイ・未告知）は引き継がない
+            $s = json_decode($m['state'], true) ?: [];
+            if ($v2) { $e = self::engine($m, $s); $e->sit(); $this->store($no, $e, ['n' => 0]); }
+            else $this->run('UPDATE machines SET state = ? WHERE no = ?', [json_encode((object)array_diff_key($s, self::SPIN)), $no]);
+            if ($old && !$this->player($id)) $this->savePlayer($id, $name, $old);
             return true;
         });
-        $view = $this->view($no, $lease, $id);
-        return $ok ? [200, ['lease' => $lease, 'closeIn' => self::closeIn(), 'machine' => $view, 'player' => $this->player($id)]] : [409, ['error' => 'busy', 'machine' => $view]];
+        $view = $this->view($no, $lease, $id, $v2);
+        return $ok ? [200, ($v2 ? ['n' => 0] : []) + ['lease' => $lease, 'closeIn' => self::closeIn(), 'machine' => $view, 'player' => $this->player($id)]] : [409, ['error' => 'busy', 'machine' => $view]];
+    }
+    // 座っている本人の台。解放されたか、別の画面で座り直していれば null
+    private function seat(int $no, string $lease, int $id): ?array { return $this->row('SELECT * FROM machines WHERE no = ? AND user_id = ? AND lease = ?', [$no, $id, $lease]); }
+    // 1ゲーム：前のゲームを、実際に止まった役（landed）で確定し、今のゲームの結果をすべて決めて保存する。
+    // 同じ通し番号（n）の送り直しには、抽選せずに同じ返事を返す。名前は、座った時のものを使う
+    private function spin(int $no, string $lease, int $id, array $b): array {
+        $n = $b['n'] ?? null; $landed = $b['landed'] ?? null; $boost = $this->debug && is_array($b['boost'] ?? null) ? array_values(array_intersect(SlotEngine::BOOSTS, array_filter($b['boost'], 'is_string'))) : [];
+        return $this->tx(function () use ($no, $lease, $id, $b, $n, $landed, $boost): array {
+            $m = $this->seat($no, $lease, $id);
+            if (!$m) return [409, ['error' => 'lost']];
+            $s = json_decode($m['state'], true) ?: [];
+            if (!isset($s['n']) || !is_int($n)) return [422, ['error' => 'invalid']];
+            if ($n === $s['n'] && isset($s['last'])) return [200, $s['last']];
+            if ($n !== $s['n'] + 1) return [409, ['error' => 'order']];
+            $e = self::engine($m, $s, $this->player($id));
+            if (!$e->accepts($landed)) return [422, ['error' => 'invalid']];
+            $win = $e->commit($landed);
+            if (!$e->fixedBet() && !self::int($b['bet'] ?? null, 1, 3)) return [422, ['error' => 'invalid']];
+            // 平均で PACE 秒に1回まで。早く届いた分は、1ゲームだけ先に受け付ける
+            $now = microtime(true); $pace = getenv('SLOT_PACE'); $pace = $pace !== false && $pace !== '' ? (float)$pace : self::PACE; $next = $s['next'] ?? 0;
+            if ($now < $next - $pace) return [429, ['error' => 'fast', 'wait' => (int)ceil(($next - $pace - $now) * 1000)]];
+            if ($win) $this->news($no, $id, $m['user_name'], $win, $e->m['stat']['log'][0]['g']);
+            $out = ['n' => $n] + $e->spin($e->fixedBet() ? 3 : $b['bet'], intdiv(time() + 32400, 86400), $boost);
+            if (!$this->debug) unset($out['debug']);
+            $this->store($no, $e, ['n' => $n, 'last' => $out, 'prev' => $e->prev, 'next' => max($now, $next) + $pace]);
+            $this->run('UPDATE machines SET played_at = ? WHERE no = ?', [time(), $no]);
+            $this->savePlayer($id, $m['user_name'], $e->m['player']);
+            return [200, $out];
+        });
+    }
+    // 解放：spin で遊んだ台は、最後のゲームを、実際に止まった役で確定してから空ける。番号や役が合わなければ、仮に確定した内容のまま空ける（席を立てなくなるのを防ぐ）
+    private function release(int $no, string $lease, int $id, array $b): array {
+        return $this->tx(function () use ($no, $lease, $id, $b): array {
+            $m = $this->seat($no, $lease, $id);
+            if (!$m) return [200, null];
+            $s = json_decode($m['state'], true) ?: []; $landed = $b['landed'] ?? null;
+            if (isset($s['n'])) {
+                $e = self::engine($m, $s, $this->player($id));
+                if (($b['n'] ?? null) === $s['n'] && $e->prev && $e->accepts($landed)) {
+                    $win = $e->commit($landed);
+                    if ($win) $this->news($no, $id, $m['user_name'], $win, $e->m['stat']['log'][0]['g']);
+                    $this->savePlayer($id, $m['user_name'], $e->m['player']);
+                }
+                $e->sit(); $this->store($no, $e, []);
+            }
+            $this->run('UPDATE machines SET ' . self::FREE . ' WHERE no = ?', [$no]);
+            return [200, null];
+        });
     }
     private function save(int $no, string $lease, int $id, string $name, array $b): array {
         $s = self::state($b['state'] ?? null); $stat = self::stat($b['stat'] ?? null); $player = self::stat($b['player'] ?? null); $win = $b['win'] ?? null;
         if (!$s || !$stat || !$player || !in_array($win, [null, 'big', 'reg'], true)) return [422, ['error' => 'invalid']];
         $mode = $s['mode']; unset($s['mode']);
-        $ok = $this->tx(function () use ($no, $lease, $id, $name, $s, $stat, $player, $win, $mode): bool {
-            $now = time();
-            if (!$this->run('UPDATE machines SET mode = ?, state = ?, games = ?, big = ?, reg = ?, graph = ?, log = ?, user_name = ?, played_at = ? WHERE no = ? AND user_id = ? AND lease = ?',
-                [$mode, json_encode($s), $stat['games'], $stat['big'], $stat['reg'], json_encode(['diff' => $stat['diff'], 'days' => $stat['days']]), json_encode($stat['log']), $name, $now, $no, $id, $lease])->rowCount()) return false;
-            $this->run('INSERT INTO players(user_id, name, stat, updated_at) VALUES(?, ?, ?, ?) ON CONFLICT(user_id) DO UPDATE SET name = excluded.name, stat = excluded.stat, updated_at = excluded.updated_at', [$id, $name, json_encode($player), $now]);
-            if ($win && !$this->row('SELECT id FROM wins WHERE user_id = ? AND created_at > ?', [$id, $now - self::WIN_GAP]))
-                $this->run('INSERT INTO wins(no, user_id, name, type, games, created_at) VALUES(?, ?, ?, ?, ?, ?)', [$no, $id, $name, $win, $stat['log'][0]['g'] ?? 0, $now]);
-            return true;
+        return $this->tx(function () use ($no, $lease, $id, $name, $s, $stat, $player, $win, $mode): array {
+            $m = $this->seat($no, $lease, $id);
+            if (!$m) return [409, ['error' => 'lost']]; // 40分たって解放された、または別の画面で座り直した
+            if (isset((json_decode($m['state'], true) ?: [])['n'])) return [422, ['error' => 'invalid']]; // v=2 で座った台は spin だけ
+            $this->run('UPDATE machines SET mode = ?, state = ?, games = ?, big = ?, reg = ?, graph = ?, log = ?, user_name = ?, played_at = ? WHERE no = ?',
+                [$mode, json_encode($s), $stat['games'], $stat['big'], $stat['reg'], json_encode(['diff' => $stat['diff'], 'days' => $stat['days']]), json_encode($stat['log']), $name, time(), $no]);
+            $this->savePlayer($id, $name, $player);
+            if ($win) $this->news($no, $id, $name, $win, $stat['log'][0]['g'] ?? 0);
+            return [200, null];
         });
-        return $ok ? [200, null] : [409, ['error' => 'lost']]; // lost：40分たって解放された、または別の画面で座り直した
     }
 }

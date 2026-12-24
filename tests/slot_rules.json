@@ -1,0 +1,430 @@
+{
+ "range": 65535,
+ "wins": [
+  "mcherry",
+  "seven",
+  "bar",
+  "strong",
+  "smelon",
+  "sbell",
+  "rare",
+  "tcherry",
+  "scherry",
+  "melon",
+  "bell",
+  "sreplay",
+  "replay",
+  "miss"
+ ],
+ "tables": [
+  null,
+  [
+   4,
+   12,
+   12,
+   728,
+   819,
+   1638,
+   3277,
+   1928,
+   3855,
+   3277,
+   7860,
+   2048,
+   14336,
+   25741
+  ],
+  [
+   4,
+   30,
+   30,
+   728,
+   819,
+   1638,
+   3277,
+   1928,
+   3855,
+   3277,
+   7860,
+   2048,
+   14336,
+   25705
+  ],
+  [
+   4,
+   37,
+   37,
+   728,
+   819,
+   1638,
+   3277,
+   1928,
+   3855,
+   3277,
+   7860,
+   2048,
+   14336,
+   25691
+  ],
+  [
+   4,
+   46,
+   46,
+   728,
+   819,
+   1638,
+   3277,
+   1928,
+   3855,
+   3277,
+   7860,
+   2048,
+   14336,
+   25673
+  ],
+  [
+   4,
+   57,
+   57,
+   728,
+   819,
+   1638,
+   3277,
+   1928,
+   3855,
+   3277,
+   7860,
+   2048,
+   14336,
+   25651
+  ],
+  [
+   4,
+   70,
+   70,
+   728,
+   819,
+   1638,
+   3277,
+   1928,
+   3855,
+   3277,
+   7860,
+   2048,
+   14336,
+   25625
+  ]
+ ],
+ "pay": {
+  "bell": 3,
+  "sbell": 3,
+  "melon": 6,
+  "smelon": 6,
+  "scherry": 1,
+  "tcherry": 2,
+  "mcherry": 1,
+  "reg": 0,
+  "big": 0
+ },
+ "lineCount": [
+  0,
+  1,
+  3,
+  5
+ ],
+ "bonusGames": {
+  "reg": 20,
+  "big": 50
+ },
+ "bonusPay": {
+  "bell": 8,
+  "sbell": 12,
+  "melon": 12,
+  "smelon": 12
+ },
+ "bonusWins": {
+  "strong": 512,
+  "rare": 1024,
+  "tcherry": 512,
+  "scherry": 1024,
+  "melon": 669
+ },
+ "bonusStrong": 0.03333333333333333,
+ "bonusTarget": {
+  "reg": 80,
+  "big": 200
+ },
+ "bonusHelp": 0.1,
+ "bonusBellMin": 0.05,
+ "bonusBellMax": 0.9,
+ "big": [
+  null,
+  0.476,
+  0.476,
+  0.482,
+  0.479,
+  0.485,
+  0.496
+ ],
+ "odds": [
+  null,
+  {
+   "big": 165,
+   "reg": 150
+  },
+  {
+   "big": 129,
+   "reg": 119
+  },
+  {
+   "big": 122,
+   "reg": 115
+  },
+  {
+   "big": 116,
+   "reg": 108
+  },
+  {
+   "big": 108,
+   "reg": 103
+  },
+  {
+   "big": 100,
+   "reg": 98
+  }
+ ],
+ "payback": [
+  null,
+  114.4,
+  129.1,
+  132.3,
+  136.4,
+  141.1,
+  147
+ ],
+ "rise": {
+  "B": {
+   "scherry": 0.01,
+   "bell": 0.02,
+   "sreplay": 0.05,
+   "melon": 0.03,
+   "rare": 0.06,
+   "tcherry": 0.12,
+   "sbell": 0.18,
+   "smelon": 0.35,
+   "strong": 0.7,
+   "miss": 0.01
+  },
+  "H": {
+   "scherry": 0.0005,
+   "bell": 0.001,
+   "sreplay": 0.002,
+   "melon": 0.002,
+   "rare": 0.003,
+   "tcherry": 0.006,
+   "sbell": 0.0075,
+   "smelon": 0.015,
+   "strong": 0.03,
+   "miss": 0.0005
+  },
+  "I": {
+   "scherry": 0.0005,
+   "bell": 0.001,
+   "sreplay": 0.002,
+   "melon": 0.002,
+   "rare": 0.003,
+   "tcherry": 0.006,
+   "sbell": 0.0075,
+   "smelon": 0.015,
+   "strong": 0.03,
+   "miss": 0.0005
+  }
+ },
+ "fall": {
+  "miss": 0.15,
+  "replay": 0.25,
+  "scherry": 0.05,
+  "bell": 0.05
+ },
+ "continue": {
+  "H": 0.75,
+  "I": 0.92
+ },
+ "high": [
+  null,
+  109,
+  118,
+  127,
+  136,
+  145,
+  153
+ ],
+ "highCherry": 21845,
+ "stock": {
+  "miss": 0.0005,
+  "scherry": 0.03,
+  "rare": 0.05,
+  "tcherry": 0.04,
+  "melon": 0.2,
+  "sbell": 0.1,
+  "strong": 0.2
+ },
+ "chance": 0.4,
+ "fake": {
+  "miss": 0.0003,
+  "scherry": 0.02,
+  "rare": 0.02,
+  "tcherry": 0.02,
+  "melon": 0.09,
+  "sbell": 0.05,
+  "strong": 0.08
+ },
+ "trigger": {
+  "A": {
+   "scherry": 0.00025,
+   "melon": 0.0005,
+   "rare": 0.00075,
+   "tcherry": 0.001,
+   "sbell": 0.0015,
+   "smelon": 0.0025,
+   "strong": 0.0125
+  },
+  "B": {
+   "scherry": 0.002,
+   "melon": 0.01,
+   "rare": 0.02,
+   "tcherry": 0.03,
+   "sbell": 0.05,
+   "smelon": 0.08,
+   "strong": 0.12
+  },
+  "H": {
+   "scherry": 0.15,
+   "melon": 0.25,
+   "rare": 0.3,
+   "tcherry": 0.35,
+   "sbell": 0.4,
+   "smelon": 0.5,
+   "strong": 0.6
+  },
+  "I": {
+   "scherry": 1,
+   "melon": 1,
+   "rare": 1,
+   "tcherry": 1,
+   "sbell": 1,
+   "smelon": 1,
+   "strong": 1
+  },
+  "G": {
+   "scherry": 0.00125,
+   "melon": 0.0025,
+   "rare": 0.00375,
+   "tcherry": 0.005,
+   "sbell": 0.0075,
+   "smelon": 0.0125,
+   "strong": 0.0625
+  },
+  "F": {
+   "scherry": 0.00125,
+   "melon": 0.0025,
+   "rare": 0.00375,
+   "tcherry": 0.005,
+   "sbell": 0.0075,
+   "smelon": 0.0125,
+   "strong": 0.0625
+  }
+ },
+ "triggerLow": {
+  "scherry": 0.001,
+  "melon": 0.005,
+  "rare": 0.01,
+  "tcherry": 0.015,
+  "sbell": 0.025,
+  "smelon": 0.04,
+  "strong": 0.06
+ },
+ "triggerHeld": {
+  "scherry": 0.0696,
+  "melon": 0.116,
+  "rare": 0.1392,
+  "tcherry": 0.1624,
+  "sbell": 0.18560000000000001,
+  "smelon": 0.232,
+  "strong": 0.2784
+ },
+ "afterWin": 5,
+ "ceiling": {
+  "A": 999,
+  "B": 999,
+  "H": 99,
+  "I": 99
+ },
+ "after": {
+  "F": 0.1,
+  "H": 0.03,
+  "I": 0.01
+ },
+ "afterGames": 32,
+ "afterHigh": [
+  null,
+  0.05,
+  0.07,
+  0.09,
+  0.12,
+  0.16,
+  0.2
+ ],
+ "through": [
+  0.02,
+  0.03,
+  0.05,
+  0.08,
+  0.13,
+  0.25,
+  1
+ ],
+ "throughSuper": 0.1,
+ "stockLoop": {
+  "60": 0.04,
+  "70": 0.02,
+  "80": 0.01
+ },
+ "cherryLoop": {
+  "80": 0.3
+ },
+ "ceilingLoop": {
+  "80": 0.5
+ },
+ "cherryStock": {
+  "3": 0.8,
+  "4": 0.11,
+  "5": 0.05,
+  "6": 0.03,
+  "7": 0.01
+ },
+ "cue": [
+  "rare",
+  "strong",
+  "melon",
+  "smelon"
+ ],
+ "cueMiss": 0.05,
+ "tell": [
+  null,
+  null,
+  0,
+  1,
+  2,
+  3
+ ],
+ "orders": [
+  "012",
+  "021",
+  "102",
+  "120",
+  "201",
+  "210"
+ ],
+ "boost": 0.05
+}
