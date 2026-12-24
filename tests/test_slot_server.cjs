@@ -43,6 +43,10 @@ async function check(name, start, release) {
     assert.equal((await api(1, 'POST', 'save', body({ win: 'reg' }))).status, 200);
     const mine = (await api(1, 'GET', `machine?no=10&since=0&lease=${a.lease}`)).json;
     assert(mine.machine.mine && mine.machine.set === sets[9], 'setting is the server\'s');
+    // 大当たりの記録：設定・獲得枚数・終わった時刻。古い版では、きっかけとモードは空欄
+    const logs = () => sql(db, 'SELECT type, setting, pay, ended_at IS NOT NULL, cause, mode FROM wins ORDER BY id'); assert.deepEqual(logs(), [['big', sets[9], null, 0, null, null]]);
+    assert.equal((await api(1, 'POST', 'save', body({ state: state({ bonus: { type: 'big', left: 1, pay: 190 } }) }))).status, 200); assert.equal((await api(1, 'POST', 'save', body({ stat: stat({ diff: -18 }) }))).status, 200);
+    assert.deepEqual(logs(), [['big', sets[9], 202, 1, null, null]]); assert.equal((await api(1, 'POST', 'save', body())).status, 200); assert.equal(logs()[0][2], 202);
     assert.deepEqual(mine.machine.state, { ...state() }); assert.deepEqual(mine.machine.stat, stat()); assert.equal(mine.player.games, 500);
     assert(!JSON.stringify(['machines', 'players', 'wins'].map(t => sql(db, `SELECT * FROM ${t}`))).includes('777'), 'medals are never stored');
     // 大当たりは全員に届く。続けざまの2つ目は知らせない
@@ -149,6 +153,11 @@ async function maintenance(name, db, start, release, sets) {
   await check('php', (port, env) => spawn('php', ['-S', `127.0.0.1:${port}`, 'tests/router.php'], opt(env)), env => count(execFileSync('php', ['php/cron.php', env.SLOT_DB], { cwd: root, env }).toString()));
   const wrong = path.join(dir, 'nothing.db'), r = spawnSync('php', ['php/cron.php', wrong], { cwd: root });
   assert(r.status === 1 && !fs.existsSync(wrong), 'a wrong path is an error and creates nothing');
+  // 前からのデータベース：記録を残したまま列を加える。加えるのは1回だけ
+  const oldDb = path.join(dir, 'old.db');
+  execFileSync('python', ['-c', 'import sqlite3,sys\nc=sqlite3.connect(sys.argv[1])\nc.execute("CREATE TABLE wins(id INTEGER PRIMARY KEY AUTOINCREMENT, no INTEGER NOT NULL, user_id INTEGER NOT NULL, name TEXT NOT NULL, type TEXT NOT NULL, games INTEGER NOT NULL, created_at INTEGER NOT NULL)")\nc.execute("INSERT INTO wins VALUES(7, 3, 1, \'x\', \'big\', 55, 1)")\nc.commit()', oldDb]);
+  await Promise.all([1, 2, 3, 4].map(() => new Promise((ok, ng) => spawn('php', ['php/cron.php', oldDb], { cwd: root, stdio: 'ignore' }).on('exit', c => c === 0 ? ok() : ng(Error('cron ' + c))))));
+  assert.deepEqual(sql(oldDb, 'SELECT * FROM wins'), [[7, 3, 1, 'x', 'big', 55, 1, null, null, null, null, null]]);
   await delay(300); fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   console.log('PASS all');
 })().catch(e => { console.error(e); process.exit(1); });

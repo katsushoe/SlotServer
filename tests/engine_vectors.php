@@ -19,8 +19,8 @@ while (($line = fgets(STDIN)) !== false) {
     }
     $q = $row['q'];
     if (!$e->accepts($q['landed'])) { fwrite(STDERR, "landed $case game $i\n"); exit(1); }
-    $news = $e->commit($q['landed']); $reply = $e->spin($q['bet'], $q['today'], $q['boost'] ?? []);
-    foreach (['news' => $news, 'reply' => $reply, 'state' => $e->m] as $k => $got) {
+    $news = $e->commit($q['landed'])['start']; $reply = $e->spin($q['bet'], $q['today'], $q['boost'] ?? []);
+    foreach (['news' => $news, 'reply' => $reply, 'state' => array_diff_key($e->m, ['lit' => 1])] as $k => $got) {
         $got = norm($got, $row['full']); $want = norm($row[$k], $row['full']);
         if ($got !== $want) { fwrite(STDERR, "$k $case game $i\n got  " . json_encode($got) . "\n want " . json_encode($want) . "\n"); exit(1); }
     }

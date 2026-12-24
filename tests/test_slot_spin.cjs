@@ -8,9 +8,10 @@ const delay = ms => new Promise(r => setTimeout(r, ms));
 const sql = (q, ...args) => JSON.parse(execFileSync('python', ['-c', 'import sqlite3,sys,json\nc=sqlite3.connect(sys.argv[1],timeout=10)\nr=c.execute(sys.argv[2],json.loads(sys.argv[3])).fetchall()\nc.commit()\nprint(json.dumps(r))', db, q, JSON.stringify(args)]).toString());
 const inside = no => { const [mode, state] = sql('SELECT mode, state FROM machines WHERE no = ?', no)[0]; return { mode, ...JSON.parse(state) }; };
 const put = (no, o) => { const { mode, ...state } = { ...inside(no), ...o }; sql('UPDATE machines SET mode = ?, state = ? WHERE no = ?', mode, JSON.stringify(state), no); };
+const logs = () => sql('SELECT type, setting, pay, ended_at IS NOT NULL, cause, mode FROM wins ORDER BY id'), settingOf = no => sql('SELECT setting FROM machines WHERE no = ?', no)[0][0];
 const wins = () => sql('SELECT no, user_id, name, type, games FROM wins ORDER BY id');
 // 返事のどこにも、台の中身の項目が無いこと
-const SECRET = ['set', 'setting', 'mode', 'state', 'stock', 'stockLoop', 'loop', 'quiet', 'since', 'stay', 'through', 'debug', 'prev', 'next'];
+const SECRET = ['set', 'setting', 'mode', 'state', 'stock', 'stockLoop', 'loop', 'quiet', 'since', 'stay', 'through', 'debug', 'prev', 'next', 'lit', 'win', 'cause'];
 const secret = v => v && typeof v === 'object' ? Object.entries(v).flatMap(([k, x]) => [...(SECRET.includes(k) ? [k] : []), ...secret(x)]) : [];
 const hidden = (r, what) => { assert.equal(r.status, 200, what + ': ' + JSON.stringify(r.json)); assert.deepEqual(secret(r.json), [], what + ' hides the inside'); return r.json; };
 
@@ -57,22 +58,29 @@ const error = (r, status, name, what) => assert.deepEqual([r.status, r.json.erro
     for (let i = 0; r.role !== 'replay'; i++) { assert(i < 200); put(10, { mode: 'A', flag: null, bonus: null, d: 0, stay: 0, since: 0 }); await go(); }
     assert.equal(r.after.free, 3); const diff = r.after.stat.diff; assert.equal((await go(undefined, null)).status, 200, 'no bet after a replay'); assert.equal(r.after.stat.diff, diff + r.pay, 'a replay is free');
     // 目押し：揃った場合の様子（hit）を一緒に返し、次のレバーで確定して、全員に知らせる
-    const aim = async type => { for (let i = 0; ; i++) { assert(i < 200); put(10, { mode: 'C', flag: type, bonus: null, quiet: false, free: 0, d: 0 }); await go(); if (r.aim === type) return; } };
+    const aim = async type => { for (let i = 0; ; i++) { assert(i < 200); put(10, { mode: 'C', flag: type, bonus: null, quiet: false, free: 0, d: 0, lit: { by: 'strong', mode: 'B' } }); await go(); if (r.aim === type) return; } };
     await aim('big'); assert(r.after.lamp && r.after.bonus === null && r.flag === 'big'); assert.deepEqual(r.hit.after.bonus, { type: 'big', left: 50, pay: 0 }); assert.equal(r.hit.after.stat.log[0].t, 'big');
     const hit = r.hit; error(await spin({ n: n + 1, landed: 'reg' }), 422, 'invalid', 'another bonus'); assert.deepEqual(wins(), []);
     assert.equal((await go('big', undefined)).status, 200, 'no bet in a bonus'); assert.equal(r.after.bonus.left, 49); assert.equal(r.after.stat.big, hit.after.stat.big); assert.equal(r.player.big, 4);
     assert.deepEqual(wins(), [[10, 1, 'アキ', 'big', hit.after.stat.log[0].g]]); assert.equal(r.after.stat.games, hit.after.stat.games, 'bonus games are not counted');
+    assert.deepEqual(logs(), [['big', settingOf(10), null, 0, 'strong', 'B']], 'the log of the win');
     // ボーナスを最後まで。古い版が残りゲーム数 0 を保存した台でも終わる
     let pay = r.after.bonus.pay; while (r.after.bonus) { await go(); pay += r.pay; } assert.deepEqual(r.after.end, { type: 'big', left: 0, pay }); assert.equal(r.after.stat.games, 0);
-    put(10, { mode: 'D', flag: null, bonus: { type: 'big', left: 0, pay: 5 } }); await go(); assert(r.after.bonus === null && r.after.end.type === 'big');
+    assert.deepEqual(logs(), [['big', settingOf(10), pay, 1, 'strong', 'B']], 'the log of the end');
+    // 最後のゲームで取りこぼしたら、次のレバーで獲得枚数を直す
+    const fixPay = async () => { for (let i = 0; ; i++) { assert(i < 200); put(10, { mode: 'D', flag: null, stock: 0, bonus: { type: 'big', left: 1, pay: 100 } }); await go(); if (r.pay > 0 && r.after.end) return; } };
+    await fixPay(); assert.equal(logs()[0][2], 100 + r.pay); await go('miss'); assert.equal(logs()[0][2], 100, 'the last game is corrected'); assert.equal(wins().length, 1);
+    put(10, { mode: 'D', flag: null, bonus: { type: 'big', left: 0, pay: 5 }, stock: 0 }); await go(); assert(r.after.bonus === null && r.after.end.type === 'big');
     // 未告知の間は、様子から当選が分からない
     for (let i = 0, quiet = 0; quiet < 3; i++) { assert(i < 300); put(10, { mode: 'C', flag: 'reg', bonus: null, quiet: true, free: 0 }); await go(); assert.equal(r.after.lamp, r.tell !== null); if (r.tell === null) { quiet++; assert(!hidden(await look(1, 10, a.lease), 'machine').machine.after.lamp); } }
     // 席を立つ：最後のゲームを確定してから空ける。ゲームの途中は次の人に引き継がず、当選とボーナスは引き継ぐ
     sql('DELETE FROM wins'); await aim('reg'); assert.equal((await api(1, 'POST', 'release', { no: 10, lease: a.lease, n, landed: 'reg' })).status, 200);
     assert.equal(wins()[0][3], 'reg'); let m = inside(10); assert(m.mode === 'E' && m.bonus.left === 20 && !m.free && !['n', 'last', 'prev', 'next'].some(k => k in m)); assert.equal((await api(1, 'POST', 'release', { no: 10, lease: a.lease, n, landed: 'reg' })).status, 200); assert.equal(wins().length, 1);
     const b = await sit(2, 10); assert(b.machine.after.bonus.left === 20 && b.player === null && b.n === 0);
+    // ボーナスの途中で人が替わっても、同じ記録に続きを書く
+    put(10, { bonus: { type: 'reg', left: 1, pay: 70 } }); a.lease = b.lease; const last = (await spin({ n: 1 }, 2)).json; assert.deepEqual(logs().map(x => [x[0], x[2], x[3], x[4]]), [['reg', 70 + last.pay, 1, 'strong']]);
     // 番号や役が合わなくても空ける
-    a.lease = b.lease; n = 0; assert.equal((await spin({ n: 1 }, 2)).status, 200); await api(2, 'POST', 'release', { no: 10, lease: b.lease, n: 1, landed: 'big' }); assert.equal((await look(1, 10, '')).json.machine.user, null); assert.equal(wins().length, 1);
+    await api(2, 'POST', 'release', { no: 10, lease: b.lease, n: 1, landed: 'big' }); assert.equal((await look(1, 10, '')).json.machine.user, null); assert.equal(wins().length, 1);
     // 座り直しと、40分で空いた台：未告知の当選は、最初から光って見える
     a.lease = (await sit(1, 10)).lease; put(10, { mode: 'C', flag: 'big', bonus: null, quiet: true, free: 3, heaven: true }); sql('UPDATE machines SET played_at = 1 WHERE no = 10');
     const c = await sit(2, 10); assert(c.machine.after.lamp && c.machine.after.free === 0 && !c.machine.after.heaven); error(await spin({ n: 1 }), 409, 'lost');
@@ -87,6 +95,9 @@ const error = (r, status, name, what) => assert.deepEqual([r.status, r.json.erro
     assert.equal((await save(old.lease, 10)).status, 200); const back = await sit(2, 10); assert.equal(back.machine.after.stat.games, 12); m = inside(10); assert(m.mode === 'B' && m.stock === 1 && m.stockLoop === 60 && m.since === 40, 'the machine goes on');
     // デバッグモードでなければ、DEBUGメニューは効かない
     a.lease = back.lease; const x = hidden(await spin({ n: 1, boost: ['mcherry'] }, 2), 'boost'); assert(!('debug' in x));
+    // 当選のきっかけ：天井と、貯まった分
+    const cause = async (o, by, mode) => { put(10, { flag: null, bonus: null, quiet: false, free: 0, d: 0, hit: 0, loop: null, lit: null, ...o }); const no = inside(10).n + 1, r = await spin({ n: no }, 2); assert.equal(r.status, 200); const m = inside(10); assert(m.flag); return m.lit; };
+    assert.equal((await cause({ mode: 'H', stay: 98 })).mode, 'H'); assert.deepEqual(await cause({ mode: 'D', stock: 1, bonus: { type: 'big', left: 1, pay: 5 } }), { by: 'stock', mode: 'D' });
   });
   // 4秒ルール：1ゲームの余裕を持たせ、平均で4秒に1回まで。送り直しは数えない
   await open({ SLOT_PACE: '4' }, async api => {

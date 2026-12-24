@@ -65,11 +65,12 @@ final class SlotEngine {
     private const BONUS_MODE = ['big' => 'D', 'reg' => 'E'];
     private const DAYS = 7, POINTS = 120, LOGS = 10; // グラフの日数と1日の点の数、当選履歴の件数
     // レバーで決まり、止まってから台に写す項目
-    private const NEXT = ['mode' => 1, 'loop' => 1, 'flag' => 1, 'stock' => 1, 'stockLoop' => 1, 'd' => 1, 'hit' => 1, 'through' => 1, 'jiji' => 1, 'since' => 1, 'stay' => 1];
+    private const NEXT = ['mode' => 1, 'loop' => 1, 'flag' => 1, 'stock' => 1, 'stockLoop' => 1, 'd' => 1, 'hit' => 1, 'through' => 1, 'jiji' => 1, 'since' => 1, 'stay' => 1, 'lit' => 1];
     public const STAT = ['games' => 0, 'big' => 0, 'reg' => 0, 'diff' => 0, 'days' => [], 'log' => []];
-    // 台：save で受け取っていた項目と、quiet 未告知、free リプレイの枚数、heaven 超天国の曲、stat この台の記録、player 自分の累計
+    // 台：save で受け取っていた項目と、quiet 未告知、free リプレイの枚数、heaven 超天国の曲、stat この台の記録、player 自分の累計、
+    // lit 当選のきっかけと、その時のモード（記録用。抽選には使わない）：by は direct 表で直接、役の名前、after ボーナス終了後の32ゲーム、ceiling 天井、stock 貯まった分
     public const MACHINE = ['mode' => 'A', 'loop' => null, 'flag' => null, 'stock' => 0, 'stockLoop' => 0, 'bonus' => null, 'd' => 0, 'hit' => 0, 'through' => 0, 'jiji' => false, 'since' => 0, 'stay' => 0,
-        'quiet' => false, 'free' => 0, 'heaven' => false, 'stat' => self::STAT, 'player' => self::STAT];
+        'quiet' => false, 'free' => 0, 'heaven' => false, 'lit' => null, 'stat' => self::STAT, 'player' => self::STAT];
 
     public array $m;            // 台
     public ?array $prev = null; // 仮に確定した前のゲーム：before そのゲームの前の台、g 引いた内容
@@ -98,12 +99,12 @@ final class SlotEngine {
         $g = $this->prev['g'];
         return in_array($landed, [$g['role'], self::MISSED[$g['role']] ?? $g['role'], 'miss', 'scherry', ...($g['nav'] !== null ? self::NAV[$g['role']] : []), ...($g['aim'] !== null && !$g['fake'] ? [$g['aim']] : [])], true);
     }
-    // 前のゲームを、実際に止まった役で確定する（accepts で確かめてから呼ぶ）。揃ったボーナスの種類か null を返す
-    public function commit(?string $landed): ?string {
+    // 前のゲームを、実際に止まった役で確定する（accepts で確かめてから呼ぶ）。[start 揃ったボーナスの種類か null, end 終わったボーナスか null] を返す。仮に確定した内容のままなら、どちらも null
+    public function commit(?string $landed): array {
         $p = $this->prev; $this->prev = null;
-        if (!$p || $landed === null || $landed === $p['g']['role']) return null; // 仮に確定した内容のまま
+        if (!$p || $landed === null || $landed === $p['g']['role']) return ['start' => null, 'end' => null];
         $this->m = $p['before'];
-        return $this->settle($p['g'], $landed)['start'];
+        return $this->settle($p['g'], $landed);
     }
     // 賭ける枚数を、台が決めるか（ボーナス中とリプレイの次）
     public function fixedBet(): bool { return $this->m['bonus'] !== null || $this->m['free'] > 0; }
@@ -257,17 +258,17 @@ final class SlotEngine {
     private function drawBonus(array &$s, string $win0, int $bet): bool {
         $c = self::RULES; $mode = $s['mode']; $type = ['seven' => 'big', 'bar' => 'reg'][$win0] ?? null; $role = $type ? 'miss' : $win0;
         $trigger = (self::level($s) !== $mode ? $c['triggerHeld'] : ($mode === 'B' && $this->set === 1 ? $c['triggerLow'] : $c['trigger'][$mode] ?? []))[$role] ?? 0;
-        $win = $type !== null; $ended = $top = false; // ended：終了後の32ゲームが、このゲームで終わった、top：A・B の天井に着いた
-        if ($trigger && $this->r() < $trigger) $win = true;
+        $win = $type !== null; $by = $win ? 'direct' : null; $ended = $top = false; // ended：終了後の32ゲームが、このゲームで終わった、top：A・B の天井に着いた
+        if ($trigger && $this->r() < $trigger) { $win = true; $by ??= $role; }
         if ($bet === 3) {
             $s['since']++; $s['stay']++;
-            if ($s['d'] > 0) { $s['d']--; if ($s['hit'] > 0 && --$s['hit'] === 0) $win = true; $ended = $s['d'] === 0; }
+            if ($s['d'] > 0) { $s['d']--; if ($s['hit'] > 0 && --$s['hit'] === 0) { $win = true; $by ??= 'after'; } $ended = $s['d'] === 0; }
             $low = $mode === 'A' || $mode === 'B';
-            if (isset($c['ceiling'][$mode]) && ($low ? $s['since'] : $s['stay']) >= $c['ceiling'][$mode]) { $win = true; $top = $low; }
+            if (isset($c['ceiling'][$mode]) && ($low ? $s['since'] : $s['stay']) >= $c['ceiling'][$mode]) { $win = true; $by ??= 'ceiling'; $top = $low; }
         }
         if ($role === 'mcherry') $this->cherryPrize($s);
         if ($win) {
-            $this->light($s, $type);
+            $this->light($s, $type, $by);
             // ループストックを持っていれば、その抽選だけをして、天国・超天国のフラグは残す。フラグが消えても jiji は揃うまで残す（告知より先に気づかれないように）
             if (!$s['stockLoop'] && $s['loop'] !== null && $this->r() >= $c['continue'][$s['loop']]) $s['loop'] = null;
             $this->loopStock($s);
@@ -302,7 +303,7 @@ final class SlotEngine {
     private function lastGame(array $t, bool $stock): array {
         $t['bonus'] = null; $t['jiji'] = $t['loop'] === 'I'; if ($stock) $t['stock']++;
         $hit = $t['stock'] > 0;
-        if ($hit) { $t['stock']--; $this->light($t, null); $this->loopStock($t); }
+        if ($hit) { $t['stock']--; $this->light($t, null, 'stock'); $this->loopStock($t); }
         else {
             $loop = $t['loop']; $to = $this->pick(self::RULES['after']) ?? 'G';
             $t['hit'] = 0; self::enter($t, $loop !== null && $to !== 'F' ? 'G' : $to);
@@ -313,8 +314,9 @@ final class SlotEngine {
         }
         return ['hit' => $hit, 'state' => array_intersect_key($t, self::NEXT)];
     }
-    // ボーナスのフラグを立てる。$type：表で決まったボーナス。無ければ、ここで決める
-    private function light(array &$s, ?string $type): void {
+    // ボーナスのフラグを立てる。$type：表で決まったボーナス。無ければ、ここで決める。$by：きっかけ
+    private function light(array &$s, ?string $type, string $by): void {
+        $s['lit'] = ['by' => $by, 'mode' => $s['mode']];
         $s['flag'] = $type ?? ($this->r() < self::RULES['big'][$this->set] ? 'big' : 'reg');
         $s['mode'] = 'C'; $s['d'] = $s['hit'] = $s['since'] = $s['stay'] = 0;
     }
