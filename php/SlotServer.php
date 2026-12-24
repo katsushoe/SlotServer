@@ -84,6 +84,8 @@ SQL);
             $out[$k] = $s[$k] ?? 0;
             if (!self::int($out[$k], 0, $max)) return null;
         }
+        $out['stockLoop'] = $s['stockLoop'] ?? 0; // ループストックの継続率（%）。0 は無し。古い版のゲームは送ってこない
+        if (!in_array($out['stockLoop'], [0, 60, 70, 80], true)) return null;
         $b = $s['bonus'] ?? null;
         if ($b !== null) {
             if (!is_array($b) || !in_array($b['type'] ?? null, ['big', 'reg'], true) || !self::int($b['left'] ?? null, 0, 60) || !self::int($b['pay'] ?? null, 0, 10000)) return null;
@@ -120,7 +122,7 @@ SQL);
         $me = $m['lease'] !== null && (int)$m['user_id'] === $userId;
         $out = ['no' => $no, 'user' => $m['user_name'], 'me' => $me, 'mine' => $me && $lease !== '' && hash_equals($m['lease'], $lease),
             'stat' => ['games' => (int)$m['games'], 'big' => (int)$m['big'], 'reg' => (int)$m['reg'], 'diff' => $graph['diff'] ?? 0, 'days' => $graph['days'] ?? [], 'log' => json_decode($m['log'], true) ?: []]];
-        if ($out['mine']) $out += ['set' => (int)$m['setting'], 'state' => ['mode' => $m['mode']] + (json_decode($m['state'], true) ?: [])];
+        if ($out['mine']) $out += ['set' => (int)$m['setting'], 'state' => ['mode' => $m['mode']] + (json_decode($m['state'], true) ?: []) + ['stockLoop' => 0]];
         return $out;
     }
     private function player(int $userId): ?array {

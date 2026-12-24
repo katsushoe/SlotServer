@@ -7,7 +7,7 @@ const freePort = () => new Promise(r => { const s = net.createServer().listen(0,
 const delay = ms => new Promise(r => setTimeout(r, ms));
 // データベースを直接読み書きする（Python の sqlite3 を使う）
 const sql = (db, q, ...args) => JSON.parse(execFileSync('python', ['-c', 'import sqlite3,sys,json\nc=sqlite3.connect(sys.argv[1],timeout=10)\nr=c.execute(sys.argv[2],json.loads(sys.argv[3])).fetchall()\nc.commit()\nprint(json.dumps(r))', db, q, JSON.stringify(args)]).toString());
-const state = o => ({ mode: 'B', loop: null, flag: null, stock: 1, bonus: null, d: 0, hit: 0, through: 2, jiji: false, since: 40, stay: 3, ...o });
+const state = o => ({ mode: 'B', loop: null, flag: null, stock: 1, stockLoop: 0, bonus: null, d: 0, hit: 0, through: 2, jiji: false, since: 40, stay: 3, ...o });
 const stat = o => ({ games: 12, big: 1, reg: 0, diff: -30, days: [{ d: 20810, start: 0, n: 3, step: 1, pts: [-3, 2, -30] }], log: [{ d: 20810, g: 99, t: 'big' }], ...o });
 
 async function check(name, start, release) {
@@ -54,8 +54,19 @@ async function check(name, start, release) {
       assert.equal((await api(1, 'POST', 'save', body({ state: state({ stock }) }))).status, 200, 'stock ' + stock);
       assert.equal((await api(1, 'GET', `machine?no=10&since=1&lease=${a.lease}`)).json.machine.state.stock, stock);
     }
+    // ループストックの継続率（stockLoop）は 0・60・70・80 だけ。項目が無い保存と、項目が無い前からのデータは 0 とする
+    const loopOf = async () => (await api(1, 'GET', `machine?no=10&since=1&lease=${a.lease}`)).json.machine.state.stockLoop;
+    for (const stockLoop of [0, 60, 70, 80]) {
+      assert.equal((await api(1, 'POST', 'save', body({ state: state({ stockLoop }) }))).status, 200, 'stockLoop ' + stockLoop);
+      assert.equal(await loopOf(), stockLoop);
+    }
+    const again = (await api(1, 'POST', 'start', { no: 10, name: 'アキ' })).json; a.lease = again.lease;
+    assert.equal(again.machine.state.stockLoop, 80, 'start returns stockLoop');
+    assert(!('state' in (await api(2, 'GET', 'machine?no=10&since=1&lease=')).json.machine), 'stockLoop is hidden from others');
+    assert.equal((await api(1, 'POST', 'save', body({ lease: a.lease, state: state({ stockLoop: undefined }) }))).status, 200, 'without stockLoop'); assert.equal(await loopOf(), 0);
+    sql(db, "UPDATE machines SET state = json_remove(state, '$.stockLoop') WHERE no = 10"); assert.equal(await loopOf(), 0, 'old data');
     // おかしな値は受け付けない
-    for (const [what, bad] of Object.entries({ mode: { state: state({ mode: 'Z' }) }, stock: { state: state({ stock: -1 }) }, 'fractional stock': { state: state({ stock: 1.5 }) }, 'text stock': { state: state({ stock: '7' }) }, bonus: { state: state({ bonus: { type: 'big', left: 61, pay: 0 } }) }, games: { stat: stat({ games: -1 }) }, text: { stat: stat({ diff: '1' }) },
+    for (const [what, bad] of Object.entries({ mode: { state: state({ mode: 'Z' }) }, stock: { state: state({ stock: -1 }) }, 'fractional stock': { state: state({ stock: 1.5 }) }, stockLoop: { state: state({ stockLoop: 50 }) }, 'text stockLoop': { state: state({ stockLoop: '60' }) }, 'text stock': { state: state({ stock: '7' }) }, bonus: { state: state({ bonus: { type: 'big', left: 61, pay: 0 } }) }, games: { stat: stat({ games: -1 }) }, text: { stat: stat({ diff: '1' }) },
       days: { stat: stat({ days: Array(8).fill(stat().days[0]) }) }, pts: { stat: stat({ days: [{ ...stat().days[0], pts: ['x'] }] }) }, log: { stat: stat({ log: [{ d: 1, g: 1, t: '<b>' }] }) }, player: { player: null }, win: { win: 'jackpot' } }))
       assert.equal((await api(1, 'POST', 'save', body(bad))).status, 422, 'rejects ' + what);
     for (const no of [0, 101, 'x', null]) assert.equal((await api(1, 'POST', 'start', { no })).status, 400, 'no ' + no);
