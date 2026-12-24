@@ -53,6 +53,11 @@ SQL);
         $start = $day + $from * 3600;
         return $now < $start ? [false, $start - 86400] : [$now < $day + $to * 3600, $start];
     }
+    // 閉店（メンテナンスの開始）までの残り秒数。閉店中は 0、メンテナンスの時間が無い設定なら null。端末の時計は変えられるので、画面はこの値を基準にする
+    private static function closeIn(): ?int {
+        [$closed, $start] = self::maintenance();
+        return $closed ? 0 : ($start ? max(1, $start + 86400 - time()) : null);
+    }
     // 全体リセット：メンテナンスの時間に入ったら1日1回、全部の台を空けて、設定を引き直し、モードなどの内部の状態・回数・グラフ・当選履歴を消す。
     // ユーザーごとの累計（players）と大当たりの記録（wins）は残す。Cron が止まっていた時は、次に呼ばれた時に行う。行ったら true
     public function resetIfDue(): bool {
@@ -137,7 +142,7 @@ SQL);
         $this->resetIfDue();
         $closed = self::maintenance()[0];
         if ($method === 'GET' && $route === 'hall') {
-            return [200, ['maintenance' => $closed, 'machines' => array_map(fn($m) => ['no' => (int)$m['no'], 'games' => (int)$m['games'], 'big' => (int)$m['big'], 'reg' => (int)$m['reg'], 'user' => $m['user_name'],
+            return [200, ['maintenance' => $closed, 'closeIn' => self::closeIn(), 'machines' => array_map(fn($m) => ['no' => (int)$m['no'], 'games' => (int)$m['games'], 'big' => (int)$m['big'], 'reg' => (int)$m['reg'], 'user' => $m['user_name'],
                 'me' => $m['lease'] !== null && (int)$m['user_id'] === $id], $this->rows('SELECT no, games, big, reg, user_id, user_name, lease FROM machines ORDER BY no'))]];
         }
         $no = is_array($b) ? filter_var($b['no'] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1, 'max_range' => self::MACHINES]]) : false;
@@ -159,7 +164,7 @@ SQL);
             : $this->rows('SELECT * FROM wins WHERE id > ? ORDER BY id LIMIT 20', [$since]);
         $wins = array_map(fn($w) => ['id' => (int)$w['id'], 'no' => (int)$w['no'], 'name' => $w['name'], 'type' => $w['type']], $rows);
         $last = $wins ? end($wins)['id'] : ($since < 0 ? (int)$this->row('SELECT COALESCE(MAX(id), 0) AS n FROM wins')['n'] : $since);
-        return [200, ['maintenance' => self::maintenance()[0], 'machine' => $this->view($no, $lease, $id), 'player' => $this->player($id), 'wins' => $wins, 'last' => $last]];
+        return [200, ['maintenance' => self::maintenance()[0], 'closeIn' => self::closeIn(), 'machine' => $this->view($no, $lease, $id), 'player' => $this->player($id), 'wins' => $wins, 'last' => $last]];
     }
     private function start(int $no, int $id, string $name): array {
         $this->releaseIdle(); // Cron が止まっていても、40分を過ぎた台には座れるようにする
@@ -172,7 +177,7 @@ SQL);
             return true;
         });
         $view = $this->view($no, $lease, $id);
-        return $ok ? [200, ['lease' => $lease, 'machine' => $view, 'player' => $this->player($id)]] : [409, ['error' => 'busy', 'machine' => $view]];
+        return $ok ? [200, ['lease' => $lease, 'closeIn' => self::closeIn(), 'machine' => $view, 'player' => $this->player($id)]] : [409, ['error' => 'busy', 'machine' => $view]];
     }
     private function save(int $no, string $lease, int $id, string $name, array $b): array {
         $s = self::state($b['state'] ?? null); $stat = self::stat($b['stat'] ?? null); $player = self::stat($b['player'] ?? null); $win = $b['win'] ?? null;

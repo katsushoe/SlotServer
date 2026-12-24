@@ -23,6 +23,7 @@ async function check(name, start, release) {
     for (let i = 0; ; i++) { try { await api(1, 'GET', 'hall'); break; } catch (e) { if (i > 80) throw Error(name + ' did not start: ' + log + e); await delay(100); } }
     // 台は100台、設定は1〜6で、起動し直しても変わらない
     const hall = (await api(1, 'GET', 'hall')).json.machines;
+    assert.equal((await api(1, 'GET', 'hall')).json.closeIn, null, 'no closing time');
     assert.equal(hall.length, 100); assert.deepEqual(hall[99], { no: 100, games: 0, big: 0, reg: 0, user: null, me: false });
     const sets = sql(db, 'SELECT setting FROM machines ORDER BY no').map(r => r[0]);
     assert(sets.every(s => s >= 1 && s <= 6) && new Set(sets).size > 1, 'settings 1-6');
@@ -124,12 +125,23 @@ async function maintenance(name, db, start, release, sets) {
     const after = rows('machines'); release(env); assert.deepEqual(rows('machines'), after, 'only once a day');
     // その間は座れず、保存もできない。様子は見られる
     assert.equal((await api('GET', 'hall')).json.maintenance, true); assert.equal((await api('GET', 'machine?no=1&since=0&lease=')).json.maintenance, true);
+    assert.equal((await api('GET', 'hall')).json.closeIn, 0); assert.equal((await api('GET', 'machine?no=1&since=0&lease=')).json.closeIn, 0);
     const no = await api('POST', 'start', { no: 1 }); assert(no.status === 503 && no.json.error === 'maintenance'); assert.equal((await api('POST', 'save', { no: 1 })).status, 503);
   });
   // Cron が止まっていた日は、時間が過ぎた後の最初の要求でリセットし、すぐ座れる
   sql(db, "UPDATE machines SET games = 5, mode = 'H'"); lastReset(90000);
   const past = hour >= 1 ? `${hour - 1}-${hour}` : '23-24'; // 1時間前に終わった時間帯（0時台は、前の日の23時）
   await open(past, async api => { const r = await api('POST', 'start', { no: 7 }); assert(r.status === 200 && r.json.machine.state.mode === 'A' && r.json.machine.stat.games === 0, 'catch-up reset'); });
+  // 閉店までの残り秒数：次の正時に閉店する設定と、1時間前に閉店が終わった設定（次は翌日）
+  const next = (Math.floor(Date.now() / 3600000 + 9) + 1) % 24, left = () => 3600 - Math.floor(Date.now() / 1000) % 3600;
+  const closeIn = (window, extra) => open(window, async api => {
+    for (const [method, p, body] of [['GET', 'hall'], ['GET', 'machine?no=1&since=0&lease='], ['POST', 'start', { no: 8 }]]) {
+      const before = left() + extra, r = await api(method, p, body), after = left() + extra;
+      assert(r.status === 200 && r.json.closeIn <= before && r.json.closeIn >= after, `closeIn ${window} ${p}: ${r.json.closeIn} (${after}-${before})`);
+    }
+  });
+  await closeIn(`${next}-${next + 1}`, 0);
+  if (hour >= 1) await closeIn(past, (24 - 2) * 3600);
 }
 (async () => {
   const opt = env => ({ cwd: root, env, stdio: ['ignore', 'ignore', 'pipe'] });

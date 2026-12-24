@@ -19,12 +19,13 @@ WonderDungeon では `api/slot/` の下に置かれ、すべてログイン（`X
 
 | API | 渡すもの | 返すもの・働き |
 | --- | --- | --- |
-| `GET hall` | なし | `maintenance` と、100台の一覧 `machines`（`no`・ゲーム数・BIG・REG・遊んでいる人の名前 `user`・自分の台か `me`） |
-| `GET machine` | `no`・`since`・`lease` | 台の様子 `machine`、自分の累計 `player`、`since` より後の全ユーザーの大当たり `wins` と最後の番号 `last`。5秒ごとの更新に使う。設定とモードは、遊んでいる本人にだけ返す |
-| `POST start` | `no`・`name` | プレイ開始。台を占有し `lease` を返す。使用中は 409 `busy` |
+| `GET hall` | なし | `maintenance`・`closeIn` と、100台の一覧 `machines`（`no`・ゲーム数・BIG・REG・遊んでいる人の名前 `user`・自分の台か `me`） |
+| `GET machine` | `no`・`since`・`lease` | `maintenance`・`closeIn`、台の様子 `machine`、自分の累計 `player`、`since` より後の全ユーザーの大当たり `wins` と最後の番号 `last`。5秒ごとの更新に使う。設定とモードは、遊んでいる本人にだけ返す |
+| `POST start` | `no`・`name` | プレイ開始。台を占有し `lease` と `closeIn` を返す。使用中は 409 `busy` |
 | `POST save` | `no`・`lease`・`state`・`stat`・`player`・`win` | 1ゲームごとの保存。無プレイ時間を0に戻す。`win`（`big`・`reg`）は全員に知らせる。解放済みは 409 `lost`、おかしな値は 422 |
 | `POST release` | `no`・`lease` | プレイ終了。台を空ける |
 
+- `closeIn` は、サーバーの時計で数えた閉店（メンテナンスの開始）までの残り秒数です。閉店中は 0、メンテナンスの時間が無い設定では `null` です。閉店のアナウンスは、端末の時計ではなくこの値を基準にします。
 - メンテナンス中の `start` と `save` は 503 `maintenance` です。
 - 番号や形式の誤りは 400、無い API は 404 です。
 - 1人が占有できるのは1台です。別の台で `start` すると、前の台は空きます。
