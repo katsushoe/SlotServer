@@ -94,12 +94,21 @@ async function check(name, start, release) {
     assert.equal((await api(1, 'GET', 'machine?no=10&since=1&lease=')).json.machine.user, 'ボブ', 'others cannot release');
     await api(2, 'POST', 'release', { no: 10, lease: b.lease });
     assert.equal((await api(1, 'GET', 'machine?no=10&since=1&lease=')).json.machine.user, null);
+    // 着席の記録：座ってから空くまで。台を移る・本人が空ける・管理画面が DB を直接書き換えて空ける、のどれでも閉じる
+    const sits = () => sql(db, 'SELECT no, user_id, end_at IS NULL, levers FROM sits ORDER BY id').filter(r => r[0] === 10 || r[0] === 20);
+    assert.deepEqual(sits().map(r => r.slice(0, 3)), [[10, 1, 0], [10, 1, 0], [20, 1, 1], [10, 2, 0]]); assert.equal(sits()[0][3], 3, 'levers come from the total games of the day, not the number of saves');
     // 解放処理：40分ちょうどまでは残り、超えると空く。遊ぶと数え直す
     const age = s => sql(db, 'UPDATE machines SET played_at = CAST(strftime(\'%s\',\'now\') AS INTEGER) - ? WHERE no = 20', s), user = async () => (await api(1, 'GET', 'machine?no=20&since=1&lease=')).json.machine.user;
     age(2390); assert.equal(release(env), 0); assert.equal(await user(), 'アキ', 'kept until 40 minutes');
     age(2390); assert.equal((await api(1, 'POST', 'save', { ...body(), no: 20, lease: a2.lease })).status, 200); assert(sql(db, 'SELECT strftime(\'%s\',\'now\') - played_at FROM machines WHERE no = 20')[0][0] < 60, 'playing resets the clock');
     age(2405); assert.equal(release(env), 1); assert.equal(await user(), null, 'released after 40 minutes');
     assert.equal((await api(1, 'POST', 'save', { ...body(), no: 20, lease: a2.lease })).status, 409);
+    const c = (await api(3, 'POST', 'start', { no: 30 })).json, days = n => stat({ days: [{ d: 20810, start: 0, n, step: 1, pts: [] }] }), put = n => api(3, 'POST', 'save', { ...body(), no: 30, lease: c.lease, stat: days(n) });
+    for (const n of [5, 5, 12]) assert.equal((await put(n)).status, 200); // 送り直しは数えず、まとめて届いた分は全部数える
+    sql(db, 'UPDATE sits SET start_at = start_at - 100 WHERE no = 30'); sql(db, 'UPDATE machines SET user_id = NULL, user_name = NULL, lease = NULL, played_at = NULL WHERE no = 30');
+    const d = (await api(3, 'POST', 'start', { no: 30 })).json; sql(db, 'UPDATE sits SET start_at = start_at - 50 WHERE no = 30 AND end_at IS NULL');
+    const [t] = sql(db, 'SELECT name, sits, levers, play_seconds, stay_seconds, seated FROM play_times WHERE user_id = 3'); assert.deepEqual([...t.slice(0, 4), t[5]], ['<b>', 2, 12, 48, 1]); assert(t[4] >= 150 && t[4] < 165, 'stay ' + t[4]);
+    await api(3, 'POST', 'release', { no: 30, lease: d.lease });
     // 解放処理が止まっていても、40分を過ぎた台には座れる
     await api(1, 'POST', 'start', { no: 20 }); age(2405); assert.equal((await api(2, 'POST', 'start', { no: 20 })).status, 200);
     // 同時に押しても、座れるのは1人だけ
@@ -154,10 +163,11 @@ async function maintenance(name, db, start, release, sets) {
   const wrong = path.join(dir, 'nothing.db'), r = spawnSync('php', ['php/cron.php', wrong], { cwd: root });
   assert(r.status === 1 && !fs.existsSync(wrong), 'a wrong path is an error and creates nothing');
   // 前からのデータベース：記録を残したまま列を加える。加えるのは1回だけ
-  const oldDb = path.join(dir, 'old.db');
-  execFileSync('python', ['-c', 'import sqlite3,sys\nc=sqlite3.connect(sys.argv[1])\nc.execute("CREATE TABLE wins(id INTEGER PRIMARY KEY AUTOINCREMENT, no INTEGER NOT NULL, user_id INTEGER NOT NULL, name TEXT NOT NULL, type TEXT NOT NULL, games INTEGER NOT NULL, created_at INTEGER NOT NULL)")\nc.execute("INSERT INTO wins VALUES(7, 3, 1, \'x\', \'big\', 55, 1)")\nc.commit()', oldDb]);
+  const oldDb = path.join(dir, 'old.db'); // 座っている人がいる
+  execFileSync('python', ['-c', 'import sqlite3,sys\nc=sqlite3.connect(sys.argv[1])\nc.execute("CREATE TABLE wins(id INTEGER PRIMARY KEY AUTOINCREMENT, no INTEGER NOT NULL, user_id INTEGER NOT NULL, name TEXT NOT NULL, type TEXT NOT NULL, games INTEGER NOT NULL, created_at INTEGER NOT NULL)")\nc.execute("INSERT INTO wins VALUES(7, 3, 1, \'x\', \'big\', 55, 1)")\nc.execute("CREATE TABLE machines(no INTEGER PRIMARY KEY, setting INTEGER NOT NULL, mode TEXT NOT NULL DEFAULT \'A\', state TEXT NOT NULL DEFAULT \'{}\', games INTEGER NOT NULL DEFAULT 0, big INTEGER NOT NULL DEFAULT 0, reg INTEGER NOT NULL DEFAULT 0, graph TEXT NOT NULL DEFAULT \'{}\', log TEXT NOT NULL DEFAULT \'[]\', user_id INTEGER, user_name TEXT, lease TEXT, played_at INTEGER)")\nc.execute("INSERT INTO machines(no, setting, user_id, user_name, lease, played_at) VALUES(3, 1, 1, \'x\', \'l\', 4000000000)")\nc.commit()', oldDb]);
   await Promise.all([1, 2, 3, 4].map(() => new Promise((ok, ng) => spawn('php', ['php/cron.php', oldDb], { cwd: root, stdio: 'ignore' }).on('exit', c => c === 0 ? ok() : ng(Error('cron ' + c))))));
   assert.deepEqual(sql(oldDb, 'SELECT * FROM wins'), [[7, 3, 1, 'x', 'big', 55, 1, null, null, null, null, null]]);
+  assert.deepEqual(sql(oldDb, 'SELECT no, user_id, name, start_at, end_at, levers FROM sits'), [[3, 1, 'x', 4000000000, null, 0]]);
   await delay(300); fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   console.log('PASS all');
 })().catch(e => { console.error(e); process.exit(1); });

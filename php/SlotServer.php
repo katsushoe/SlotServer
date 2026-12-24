@@ -37,14 +37,7 @@ CREATE TABLE IF NOT EXISTS machines(no INTEGER PRIMARY KEY, setting INTEGER NOT 
 CREATE TABLE IF NOT EXISTS players(user_id INTEGER PRIMARY KEY, name TEXT NOT NULL, stat TEXT NOT NULL, updated_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS wins(id INTEGER PRIMARY KEY AUTOINCREMENT, no INTEGER NOT NULL, user_id INTEGER NOT NULL, name TEXT NOT NULL, type TEXT NOT NULL, games INTEGER NOT NULL, created_at INTEGER NOT NULL);
 SQL);
-        // 大当たりの記録に、詳しい内容の列を加える（前からのデータベースにも、1回だけ）。前からの記録では空欄（NULL）になる
-        $old = fn(): bool => (int)$this->row('PRAGMA user_version')['user_version'] < 1;
-        if ($old()) $this->tx(function () use ($old): void {
-            if (!$old()) return; // 同時に来た別の要求が済ませていた
-            foreach (['setting INTEGER', 'pay INTEGER', 'ended_at INTEGER', 'cause TEXT', 'mode TEXT'] as $col) $this->db->exec("ALTER TABLE wins ADD COLUMN $col");
-            $this->db->exec('CREATE INDEX IF NOT EXISTS wins_created ON wins(created_at)'); // 記録が増えても、知らせの検索を遅くしない
-            $this->db->exec('PRAGMA user_version = 1');
-        });
+        $this->migrate();
         if ((int)$this->row('SELECT COUNT(*) AS n FROM machines')['n'] < self::MACHINES) {
             $this->tx(function (): void { // 設定（1〜6）は、台を初めて作る時に決める
                 for ($no = 1; $no <= self::MACHINES; $no++) $this->run('INSERT OR IGNORE INTO machines(no, setting) VALUES(?, ?)', [$no, random_int(1, 6)]);
@@ -52,6 +45,35 @@ SQL);
             });
         }
     }
+
+    // 表の作り替え。前からのデータベースにも、1回だけ行う（済んだ番号は user_version）
+    private function migrate(): void {
+        $version = fn(): int => (int)$this->row('PRAGMA user_version')['user_version'];
+        if ($version() >= 2) return;
+        $this->tx(function () use ($version): void {
+            $v = $version(); // 同時に来た別の要求が済ませていれば、何もしない
+            if ($v < 1) { // 大当たりの記録に、詳しい内容の列を加える。前からの記録では空欄（NULL）になる
+                foreach (['setting INTEGER', 'pay INTEGER', 'ended_at INTEGER', 'cause TEXT', 'mode TEXT'] as $col) $this->db->exec("ALTER TABLE wins ADD COLUMN $col");
+                $this->db->exec('CREATE INDEX IF NOT EXISTS wins_created ON wins(created_at)'); // 記録が増えても、知らせの検索を遅くしない
+            }
+            if ($v < 2) { // 着席の記録（1行が、座ってから空くまで）と、ユーザーごとの集計 play_times。台は管理画面からも空けられるので、時刻はトリガーで付ける
+                $now = "CAST(strftime('%s', 'now') AS INTEGER)"; $pace = self::PACE;
+                $this->db->exec('CREATE TABLE sits(id INTEGER PRIMARY KEY AUTOINCREMENT, no INTEGER NOT NULL, user_id INTEGER NOT NULL, name TEXT NOT NULL, start_at INTEGER NOT NULL, end_at INTEGER, levers INTEGER NOT NULL DEFAULT 0)');
+                $this->db->exec('CREATE UNIQUE INDEX sits_open ON sits(no) WHERE end_at IS NULL');
+                $this->db->exec("INSERT INTO sits(no, user_id, name, start_at) SELECT no, user_id, COALESCE(user_name, ''), COALESCE(played_at, $now) FROM machines WHERE lease IS NOT NULL"); // いま座っている人は、最後のゲームから数える
+                $this->db->exec("CREATE TRIGGER sits_lease AFTER UPDATE OF lease ON machines WHEN OLD.lease IS NOT NEW.lease BEGIN
+                    UPDATE sits SET end_at = $now WHERE no = OLD.no AND end_at IS NULL;
+                    INSERT INTO sits(no, user_id, name, start_at) SELECT NEW.no, NEW.user_id, COALESCE(NEW.user_name, ''), $now WHERE NEW.lease IS NOT NULL;
+                END");
+                // プレイ時間はレバーの回数×4秒、滞在時間は座ってから空くまで（座っている間は今まで）の合計
+                $this->db->exec("CREATE VIEW play_times AS SELECT user_id, (SELECT name FROM sits AS s WHERE s.user_id = sits.user_id ORDER BY id DESC LIMIT 1) AS name, COUNT(*) AS sits, SUM(levers) AS levers,
+                    SUM(levers) * $pace AS play_seconds, SUM(MAX(0, COALESCE(end_at, $now) - start_at)) AS stay_seconds, MAX(start_at) AS last_start_at, MAX(end_at IS NULL) AS seated FROM sits GROUP BY user_id");
+            }
+            $this->db->exec('PRAGMA user_version = 2');
+        });
+    }
+    // レバーの回数を、いまの着席の記録に加える
+    private function levers(int $no, int $n): void { if ($n > 0) $this->run('UPDATE sits SET levers = levers + ? WHERE no = ? AND end_at IS NULL', [$n, $no]); }
 
     private function run(string $sql, array $args = []): PDOStatement { $st = $this->db->prepare($sql); $st->execute($args); return $st; }
     private function rows(string $sql, array $args = []): array { return $this->run($sql, $args)->fetchAll(); }
@@ -266,6 +288,7 @@ SQL);
             if ($out['after']['end']) $this->ended($win, $out['after']['end']['pay']);
             $this->store($no, $e, ['n' => $n, 'last' => $out, 'prev' => $e->prev, 'next' => max($now, $next) + $pace, 'win' => $win]);
             $this->run('UPDATE machines SET played_at = ? WHERE no = ?', [time(), $no]);
+            $this->levers($no, 1);
             $this->savePlayer($id, $m['user_name'], $e->m['player']);
             return [200, $out];
         });
@@ -297,8 +320,12 @@ SQL);
             if (!$m) return [409, ['error' => 'lost']]; // 40分たって解放された、または別の画面で座り直した
             $was = json_decode($m['state'], true) ?: []; $log = $was['win'] ?? null;
             if (isset($was['n'])) return [422, ['error' => 'invalid']]; // v=2 で座った台は spin だけ
+            // レバーの回数：通信が遅いと数ゲーム分がまとめて届くので、台のグラフの、日ごとの総ゲーム数（ボーナス中も含む）が増えた分で数える。40分で解放されるので、1回の保存で増える数には限りがある
+            $graph = json_decode($m['graph'], true) ?: []; $before = array_column($graph['days'] ?? [], 'n', 'd'); $n = 0;
+            foreach ($stat['days'] as $d) $n += max(0, $d['n'] - ($before[$d['d']] ?? 0));
+            $this->levers($no, min($n, intdiv(self::IDLE, self::PACE)));
             // ボーナスが終わった保存には、獲得枚数が入っていない。ボーナス中はメダルを使わないので、最後の払い出しは差枚数の増えた分になる
-            if (!empty($was['bonus']) && !$s['bonus']) $this->ended($log, $was['bonus']['pay'] + $stat['diff'] - ((json_decode($m['graph'], true) ?: [])['diff'] ?? 0));
+            if (!empty($was['bonus']) && !$s['bonus']) $this->ended($log, $was['bonus']['pay'] + $stat['diff'] - ($graph['diff'] ?? 0));
             if ($win) $log = $this->news($m, $id, $name, $win, $stat['log'][0]['g'] ?? 0, null);
             $s['win'] = $log;
             $this->run('UPDATE machines SET mode = ?, state = ?, games = ?, big = ?, reg = ?, graph = ?, log = ?, user_name = ?, played_at = ? WHERE no = ?',

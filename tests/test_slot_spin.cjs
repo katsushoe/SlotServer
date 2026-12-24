@@ -44,6 +44,7 @@ const error = (r, status, name, what) => assert.deepEqual([r.status, r.json.erro
     assert.deepEqual(Object.keys(one), ['n', 'role', 'pay', 'flag', 'aim', 'cue', 'rev', 'fake', 'nav', 'tell', 'after', 'player']); assert.equal(one.n, 1); assert.equal(one.after.stat.games, 1); assert.equal(one.player.games, 501);
     const kept = all(); assert.equal((await spin({ n: 1, landed: 'x' })).text, g1.text, 'same reply'); assert.equal(all(), kept, 'nothing is drawn again');
     assert.equal(hidden(await look(1, 10, a.lease), 'machine').machine.n, 1);
+    const levers = () => sql('SELECT levers FROM sits WHERE no = 10 AND end_at IS NULL')[0][0]; assert.equal(levers(), 1, 'resending is not a lever');
     // 断り方。断った時は、何も変わらない
     for (const n of [0, 3, -1]) error(await spin({ n }), 409, 'order', 'n ' + n);
     for (const n of ['2', null, 2.5]) error(await spin({ n }), 422, 'invalid', 'n ' + n);
@@ -52,7 +53,7 @@ const error = (r, status, name, what) => assert.deepEqual([r.status, r.json.erro
     put(10, { free: 0, prev: null }); const before = all(); for (const bet of [0, 4, '3', null, undefined]) error(await spin({ n: 2, bet }), 422, 'invalid', 'bet ' + bet);
     assert.equal(all(), before, 'refused requests change nothing');
     // 同時に届いた同じ番号は、1回だけ抽選する
-    const twin = await Promise.all([1, 2, 3, 4].map(() => spin({ n: 2 }))); assert(twin.every(r => r.status === 200 && r.text === twin[0].text)); assert.equal(inside(10).n, 2);
+    const twin = await Promise.all([1, 2, 3, 4].map(() => spin({ n: 2 }))); assert(twin.every(r => r.status === 200 && r.text === twin[0].text)); assert.equal(inside(10).n, 2); assert.equal(levers(), 2);
     // 取りこぼし：払い出しを、止まった役の枚数に直す。リプレイの次は、賭ける枚数を台が決める
     let n = 2, r = twin[0].json; const go = async (landed, bet = 3) => { const x = await spin({ n: n + 1, landed, bet }); if (x.status === 200) { n++; r = hidden(x, 'spin'); } return x; };
     for (let i = 0; r.role !== 'replay'; i++) { assert(i < 200); put(10, { mode: 'A', flag: null, bonus: null, d: 0, stay: 0, since: 0 }); await go(); }
