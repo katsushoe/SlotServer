@@ -8,11 +8,14 @@
 | ファイル | 内容 |
 | --- | --- |
 | `php/SlotServer.php` | 本体（公開版と、手元で遊ぶ時の `tools/serve.py` の両方で使う）。`(new SlotServer($db))->handle($method, $route, $body, ['id' => …, 'name' => …])` が `[状態コード, 返す内容]` を返す。2つ目の引数を `true` にするとデバッグモード（手元用。公開版では渡さない） |
-| `php/SlotEngine.php` | 確率表と、1ゲームの抽選の計算。`SlotServer.php` が読み込むので、同じフォルダーに置く |
+| `php/SlotEngine.php` | 確率表と、1ゲームの抽選の計算。**確率と規則の正本**。`SlotServer.php` が読み込むので、同じフォルダーに置く |
 | `php/cron.php` | Cron で1分ごとに動かす定期処理（全体リセットと、台の解放） |
 | `tests/test_slot_server.cjs` | API・定期処理・メンテナンスを確かめるテスト（古い版のゲームの `save` を含む） |
 | `tests/test_slot_spin.cjs` | `spin`・`rules` と、新しい版（`v=2`）の API を確かめるテスト |
-| `tests/test_slot_engine.cjs` | 抽選が、WonderDungeon の見本と1ゲームずつ一致することを確かめるテスト |
+| `tests/test_slot_engine.cjs` | 抽選が、照合用データと1ゲームずつ一致することを確かめるテスト |
+| `tools/measure.php` | 設定ごとのボーナス確率・機械割・当選のきっかけの内訳を、何億回も回して測る |
+| `tools/measure.rs` | `measure.php` から呼ぶ計算の部分。`SlotEngine.php` の写しで、確率表は `SlotEngine.php` から受け取る |
+| `tools/make_vectors.php` | 照合用データを、今の `SlotEngine.php` から作り直す |
 
 直接の公開用の入口はありません。WonderDungeon の `server/slot.php`（公開版）と `tools/slot_worker.php`（手元用）が `api/slot/…` を受けて呼びます。
 
@@ -38,7 +41,7 @@ WonderDungeon では `api/slot/` の下に置かれ、すべてログイン（`X
 
 ### 抽選（`spin`）
 
-通信の取り決めの正本は、WonderDungeon の `docs/slot-server-design.md` です。確率と規則の正本は、同じく `docs/slot-spec.md` です。
+通信の取り決めの正本は、WonderDungeon の `docs/slot-server-design.md` です。確率・モード・天井・ストック・払い出しは SlotServer で決め、`php/SlotEngine.php` を正本とします。リール・演出・音・説明画面は WonderDungeon の担当です。
 
 - 新しい版は、`start` と `machine` に `v=2` を付けます。返事に設定・モード・ストックなどの中身は入らず、画面に出す様子 `after` と通し番号 `n` が入ります。
 - `v=2` で座った台は `spin` だけ、`v` 無しで座った台は `save` だけを受け付けます（逆は 422）。`v` 無しで座った台を `v=2` の `machine` で見ると、`n` は `null` です。
@@ -55,6 +58,15 @@ WonderDungeon では `api/slot/` の下に置かれ、すべてログイン（`X
 | 503 `maintenance` | メンテナンス中 |
 
 デバッグモードでは、`spin`・`start`・`machine` の返事に台の中身 `debug` が入り、`spin` の `boost`（DEBUGメニューで ON にした項目）が効きます。
+
+### 確率を変える時
+
+1. `php/SlotEngine.php` の `RULES` を直します。
+2. `php tools/measure.php` で、設定ごとのボーナス確率と機械割を測ります（各設定5億ゲーム、手元のPCで1分ほど。Rust の `rustc` が必要）。測った値で、説明画面に出る `odds` と `payback` を直します。
+3. `php tools/make_vectors.php` で照合用データを作り直し、下の「テスト」を実行します。
+4. WonderDungeon に、変えた値を知らせます。説明画面は `GET rules` の項目を直接使うので、`RULES` の項目の名前や形を変える時は、変える前に知らせます。`docs/slot-spec.md` の数値と、画面の説明文に直接書かれた数値は、WonderDungeon で直します。
+
+`measure.php` は、測る前に毎回、同じ乱数で `SlotEngine.php` と `measure.rs` の結果が一致することを確かめ、違えば止まります。確率の値だけでなく規則（計算の処理）を変えた時は、`measure.rs` も同じように直します。測るのは、3枚掛けで役を取りこぼさず、光った後の純ハズレでボーナスを1回目に揃える人の値です。どの道具も、サーバーへの設置は不要です。
 
 ## データベース
 
@@ -128,7 +140,7 @@ node tests/test_slot_server.cjs
 
 PHP と、データベースの確認に使う Python が必要です。使い捨てのデータベースを使います。`SLOT_IDLE`（解放までの秒数）と `SLOT_MAINTENANCE`（例 `0-9`、`0-0` で無し）、`SLOT_PACE`（1ゲームの最短の秒数）は、テスト用の環境変数です。
 
-`tests/slot_vectors.jsonl.gz` と `tests/slot_rules.json` は、WonderDungeon が作った照合用のデータです。確率や規則を変える時は、`php/SlotEngine.php` と一緒に差し替えます。
+`tests/slot_vectors.jsonl.gz` と `tests/slot_rules.json` は照合用のデータです。`tools/make_vectors.php` で作った時点の `SlotEngine.php` の結果なので、意図しない変化は見つかりますが、規則そのものの誤りは見つかりません。計算の処理が、抽選がブラウザにあった時の WonderDungeon（`fad8e603`）と同じことは、`ce1d7d4` までの照合用データで確かめてあります。
 
 ## ブランチ
 
