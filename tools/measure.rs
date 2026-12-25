@@ -58,7 +58,7 @@ impl Table {
         let mut t = Table { set, range, normal: cum(&|_| {}), high: cum(&|n| { n[SEVEN] = h; n[BAR] = h; n[SCHERRY] = hc; }), after: cum(&|n| { n[SEVEN] *= after; n[BAR] *= after; }), lit: cum(&|n| { n[SEVEN] = 0; n[BAR] = 0; }),
             trigger, held: c.roles("triggerHeld"), rise: std::array::from_fn(|m| c.roles(&format!("rise.{}", M[m]))), fall: c.roles("fall"),
             pay: pay.map(|x| x as i64), bonus_pay: bp, bonus_wins: bw.map(|x| x as i64), stock: c.roles("stock"), fake: std::array::from_fn(|i| c.opt(&format!("fake.{}", W[i]))),
-            ceiling: std::array::from_fn(|m| c.opt(&format!("ceiling.{}", M[m])).map(|x| x as i64)), cont: std::array::from_fn(|m| c.opt(&format!("continue.{}", M[m])).unwrap_or(0.0)),
+            ceiling: std::array::from_fn(|m| c.opt(&format!("ceiling.{}", M[m])).map(|x| x as i64)), cont: std::array::from_fn(|m| c.opt(&format!("continue.{}.{set}", M[m])).unwrap_or(0.0)),
             games: two("bonusGames").map(|x| x as i64), first: [0, 0], big: c.get(&format!("big.{set}")), bell: c.get("bonusPay.bell") + (c.get("bonusPay.sbell") - c.get("bonusPay.bell")) * strong, other,
             target: two("bonusTarget"), start: two("pay"), strong, help: c.get("bonusHelp"), min: c.get("bonusBellMin"), max: c.get("bonusBellMax"), chance: c.get("chance"), cue_miss: c.odds("cue").iter().all(|(k, _)| !k.ends_with(".miss")),
             stock_loop: c.nums("stockLoop"), cherry_stock: c.nums("cherryStock"), cherry_loop: c.nums("cherryLoop"), ceiling_loop: c.nums("ceilingLoop"),
