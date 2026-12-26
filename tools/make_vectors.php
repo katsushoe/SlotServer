@@ -35,7 +35,7 @@ foreach ($cases as $c) {
     for ($i = 0; $i < $c['n']; $i++) {
         $q = ['bet' => $c['bet'][(int)($hand() * count($c['bet']))], 'landed' => $landed, 'today' => 20812 + intdiv($i, 400)] + (isset($c['boost']) ? ['boost' => $c['boost']] : []);
         $news = $e->commit($landed)['start']; $reply = $e->spin($q['bet'], $q['today'], $q['boost'] ?? []);
-        $row = ['full' => $i % 40 === 39, 'q' => $q, 'news' => $news, 'reply' => $reply, 'state' => array_diff_key($e->m, ['lit' => 1])];
+        $row = ['full' => $i % 40 === 39, 'q' => $q, 'news' => $news, 'reply' => $reply, 'state' => array_diff_key($e->m, ['lit' => 1, 'cherry' => 1])];
         $out .= $json($row['full'] ? $row : slim($row)) . "\n"; $games++;
         // 止め方：6割は狙いどおり、残りは受け付けられる役のどれか
         $can = array_values(array_filter($landings, [$e, 'accepts']));

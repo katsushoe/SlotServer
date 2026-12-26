@@ -68,12 +68,14 @@ final class SlotEngine {
     private const NEXT = ['mode' => 1, 'loop' => 1, 'flag' => 1, 'stock' => 1, 'stockLoop' => 1, 'd' => 1, 'hit' => 1, 'through' => 1, 'jiji' => 1, 'since' => 1, 'stay' => 1, 'lit' => 1];
     public const STAT = ['games' => 0, 'big' => 0, 'reg' => 0, 'diff' => 0, 'days' => [], 'log' => []];
     // 台：save で受け取っていた項目と、quiet 未告知、free リプレイの枚数、heaven 超天国の曲、stat この台の記録、player 自分の累計、
-    // lit 当選のきっかけと、その時のモード（記録用。抽選には使わない）：by は direct 表で直接、役の名前、after ボーナス終了後の32ゲーム、ceiling 天井、stock 貯まった分
+    // lit 当選のきっかけと、その時のモード（記録用。抽選には使わない）：by は direct 表で直接、役の名前、after ボーナス終了後の32ゲーム、ceiling 天井、stock 貯まった分、item 券、
+    // cherry 券で決まった中段チェリーの、残りの回数
     public const MACHINE = ['mode' => 'A', 'loop' => null, 'flag' => null, 'stock' => 0, 'stockLoop' => 0, 'bonus' => null, 'd' => 0, 'hit' => 0, 'through' => 0, 'jiji' => false, 'since' => 0, 'stay' => 0,
-        'quiet' => false, 'free' => 0, 'heaven' => false, 'lit' => null, 'stat' => self::STAT, 'player' => self::STAT];
+        'quiet' => false, 'free' => 0, 'heaven' => false, 'lit' => null, 'cherry' => 0, 'stat' => self::STAT, 'player' => self::STAT];
 
     public array $m;            // 台
     public ?array $prev = null; // 仮に確定した前のゲーム：before そのゲームの前の台、g 引いた内容
+    public array $monitor = []; // 効いているモニターの残り秒数（flag・mode）。after に、その中身を入れる
     private int $set;
     private $rand;
     private array $boost = [];
@@ -106,6 +108,16 @@ final class SlotEngine {
         $this->m = $p['before'];
         return $this->settle($p['g'], $landed);
     }
+    // 券の働き（commit の後に呼ぶ）。設定を変える券とモニターは SlotServer が行う
+    public function item(string $id): void {
+        $m = &$this->m;
+        if ($id === 'mcherry') $m['cherry']++;
+        elseif ($id === 'bonus') { // 天国・超天国のフラグとループストックは引き直さず、そのまま残す
+            if ($m['flag'] !== null || $m['bonus']) $m['stock']++; else $this->light($m, null, 'item');
+            $m['quiet'] = false; // 未告知の当選も、ここで告知する。光らないと、先に当たっていたことが分かってしまう
+        }
+        $this->tune();
+    }
     // 賭ける枚数を、台が決めるか（ボーナス中とリプレイの次）
     public function fixedBet(): bool { return $this->m['bonus'] !== null || $this->m['free'] > 0; }
     // 1ゲーム（commit の後に呼ぶ）。$today：日付（日本時間の通し番号）。画面へ返す内容を返す。debug は、デバッグモード以外では呼び出し側が取り除く
@@ -125,10 +137,11 @@ final class SlotEngine {
         $this->prev = ['before' => $before, 'g' => $g];
         return $out;
     }
-    // 3つ止まった後の様子。設定・モード・ストックと、まだ告知していない当選は入れない
+    // 3つ止まった後の様子。設定・モード・ストックと、まだ告知していない当選は入れない（モニターが効いている人には、その分だけを monitor に入れる）
     public function after(?array $end = null): array {
-        $m = $this->m;
-        return ['lamp' => $m['flag'] !== null && !$m['quiet'], 'jiji' => $m['jiji'], 'heaven' => $m['heaven'], 'bonus' => $m['bonus'], 'free' => $m['free'], 'end' => $end, 'stat' => $m['stat']];
+        $m = $this->m; $monitor = [];
+        foreach ($this->monitor as $k => $left) $monitor[$k] = ['left' => $left, 'value' => $m[$k]];
+        return ['lamp' => $m['flag'] !== null && !$m['quiet'], 'jiji' => $m['jiji'], 'heaven' => $m['heaven'], 'bonus' => $m['bonus'], 'free' => $m['free'], 'end' => $end, 'stat' => $m['stat']] + ($monitor ? ['monitor' => $monitor] : []);
     }
     // デバッグパネル用の、台の中身
     public function debug(): array { return ['set' => $this->set] + array_intersect_key($this->m, ['mode' => 1, 'flag' => 1, 'stock' => 1, 'stockLoop' => 1, 'loop' => 1]); }
@@ -170,6 +183,7 @@ final class SlotEngine {
             if ($m['bonus']['left'] <= 0) { $end = $m['bonus']; $m['bonus'] = null; $m = $g['next']['state'] + $m; }
             elseif ($g['stock']) $m['stock']++;
         } else {
+            if ($m['cherry'] > 0) $m['cherry']--;
             $m['free'] = in_array($landed, self::REPLAYS, true) ? $g['bet'] : 0;
             if ($start) {
                 $m['flag'] = null; $m['quiet'] = false; $m['jiji'] = $m['loop'] === 'I'; $m['mode'] = self::BONUS_MODE[$start];
@@ -241,8 +255,8 @@ final class SlotEngine {
         $n['miss'] = $c['range'] - array_sum($n); // 残りはすべて純ハズレ
         return $n;
     }
-    private function draw(array $s, int $bet): array {
-        $value = $this->rint(1, self::RULES['range']); $n = $this->table($s, $bet); $from = 1;
+    private function draw(array $s, int $bet): array { // 券で決まった中段チェリーは、表の先頭（値 1）を引いたことにする
+        $value = $s['cherry'] > 0 && !$s['bonus'] ? 1 : $this->rint(1, self::RULES['range']); $n = $this->table($s, $bet); $from = 1;
         foreach (self::RULES['wins'] as $id) {
             $to = $from + ($n[$id] ?? 0) - 1;
             if ($value <= $to) return ['value' => $value, 'win' => $id, 'from' => $from, 'to' => $to];

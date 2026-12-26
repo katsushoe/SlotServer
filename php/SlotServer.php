@@ -17,7 +17,9 @@ final class SlotServer {
     // state に入る、spin で遊ぶ台だけの項目：n 最後の通し番号、last その返事、prev 仮に確定した前のゲーム、next 次のゲームの受付の基準の時刻（ほかは SlotEngine::MACHINE）。
     // n があるのが、v=2 で座った台。座り直すと、すべて消す
     private const SPIN = ['n' => 1, 'last' => 1, 'prev' => 1, 'next' => 1, 'quiet' => 1, 'free' => 1, 'heaven' => 1];
-    private const LOG = ['lit' => 1, 'win' => 1]; // state に入る、大当たりの記録用の項目：lit 当選のきっかけ（SlotEngine）、win 最後の大当たりの、wins の番号。どちらも画面には返さない
+    private const LOG = ['lit' => 1, 'win' => 1, 'cherry' => 1]; // state に入る、画面に返さない項目：lit 当選のきっかけ（SlotEngine）、win 最後の大当たりの、wins の番号、cherry 券で決まった中段チェリー（SlotEngine）
+    // 使える券。枚数と代金は呼び出し側が受け持つ。取り決めは WonderDungeon の docs/slot-server-design.md の10章
+    private const ITEMS = ['bonus', 'mcherry', 'set1', 'set3', 'high4', 'high5', 'high6', 'look', 'flag30', 'flag60', 'mode30', 'mode60'];
     private const FREE = 'user_id = NULL, user_name = NULL, lease = NULL, played_at = NULL';
     private PDO $db;
     private bool $debug;
@@ -49,7 +51,7 @@ SQL);
     // 表の作り替え。前からのデータベースにも、1回だけ行う（済んだ番号は user_version）
     private function migrate(): void {
         $version = fn(): int => (int)$this->row('PRAGMA user_version')['user_version'];
-        if ($version() >= 3) return;
+        if ($version() >= 4) return;
         $this->tx(function () use ($version): void {
             $v = $version(); // 同時に来た別の要求が済ませていれば、何もしない
             $now = "CAST(strftime('%s', 'now') AS INTEGER)"; $pace = self::PACE;
@@ -76,7 +78,11 @@ SQL);
                 $this->db->exec("CREATE VIEW play_times AS SELECT user_id, (SELECT name FROM sits AS s WHERE s.user_id = sits.user_id ORDER BY id DESC LIMIT 1) AS name, COUNT(*) AS sits, SUM($today) AS sits_today, SUM(levers) AS levers,
                     SUM(levers) * $pace AS play_seconds, SUM(MAX(0, COALESCE(end_at, $now) - start_at)) AS stay_seconds, MAX(start_at) AS last_start_at, MAX(end_at IS NULL) AS seated FROM sits GROUP BY user_id");
             }
-            $this->db->exec('PRAGMA user_version = 3');
+            if ($v < 4) { // 券：使った記録（同じ key の送り直しに、同じ返事を返す）と、ユーザーごとのモニターが終わる時刻
+                $this->db->exec('CREATE TABLE IF NOT EXISTS item_uses(user_id INTEGER NOT NULL, key TEXT NOT NULL, item TEXT NOT NULL, no INTEGER NOT NULL, reply TEXT NOT NULL, created_at INTEGER NOT NULL, PRIMARY KEY(user_id, key)) WITHOUT ROWID');
+                $this->db->exec('CREATE TABLE IF NOT EXISTS monitors(user_id INTEGER PRIMARY KEY, flag INTEGER NOT NULL DEFAULT 0, mode INTEGER NOT NULL DEFAULT 0)');
+            }
+            $this->db->exec('PRAGMA user_version = 4');
         });
     }
     // レバーの回数を、いまの着席の記録に加える
@@ -113,6 +119,7 @@ SQL);
         return $this->tx(function () use ($due): bool {
             if (!$due()) return false; // 同時に来た別の要求が済ませていた
             for ($no = 1; $no <= self::MACHINES; $no++) $this->run("UPDATE machines SET setting = ?, mode = 'A', state = '{}', games = 0, big = 0, reg = 0, graph = '{}', log = '[]', " . self::FREE . ' WHERE no = ?', [random_int(1, 6), $no]);
+            $this->run('DELETE FROM monitors');
             $this->run('UPDATE meta SET value = ? WHERE key = ?', [time(), 'reset_at']);
             return true;
         });
@@ -176,7 +183,7 @@ SQL);
         if (!$out['mine']) return $out;
         $s = json_decode($m['state'], true) ?: [];
         if (!$v2) return $out + ['set' => (int)$m['setting'], 'state' => ['mode' => $m['mode']] + array_diff_key($s, self::SPIN + self::LOG) + ['stockLoop' => 0]];
-        $e = self::engine($m, $s);
+        $e = self::engine($m, $s); $e->monitor = $this->monitor($userId);
         return $out + ['n' => $s['n'] ?? null, 'after' => $e->after()] + ($this->debug ? ['debug' => $e->debug()] : []);
     }
     // 台の行から、抽選を行う SlotEngine を作る
@@ -210,13 +217,18 @@ SQL);
         if ($r['end']) $this->ended($win, $r['end']['pay']);
         return $r['start'] ? $this->news($m, $id, $m['user_name'], $r['start'], $e->m['stat']['log'][0]['g'], $e->m['lit']) : $win;
     }
+    // 効いているモニターの残り秒数（flag・mode）
+    private function monitor(int $userId): array {
+        $now = time();
+        return array_filter(array_map(fn($until) => (int)$until - $now, $this->row('SELECT flag, mode FROM monitors WHERE user_id = ?', [$userId]) ?? []), fn($left) => $left > 0);
+    }
     private function player(int $userId): ?array {
         $p = $this->row('SELECT stat FROM players WHERE user_id = ?', [$userId]);
         return $p ? json_decode($p['stat'], true) : null;
     }
 
     // API。$b は GET なら問い合わせの引数、POST なら本文の JSON、$u は確かめ済みのユーザー ['id' => 番号, 'name' => 名前]。[状態コード, 返す内容] を返す
-    // hall 全部の台の回数と使っている人、machine 1台の様子と新しい大当たり、start プレイ開始、spin 1ゲームの抽選と保存、release 解放、rules 確率表。
+    // hall 全部の台の回数と使っている人、machine 1台の様子と新しい大当たり、start プレイ開始、spin 1ゲームの抽選と保存、item 券を使う、release 解放、rules 確率表と使える券。
     // save は、抽選を画面で行う古い版（0.1.17.0 まで）の1ゲームごとの保存。新しい版は start と machine に v=2 を付け、その台は spin だけを受け付ける
     public function handle(string $method, string $route, $b, array $u): array {
         $id = (int)$u['id'];
@@ -226,7 +238,7 @@ SQL);
             return [200, ['maintenance' => $closed, 'closeIn' => self::closeIn(), 'machines' => array_map(fn($m) => ['no' => (int)$m['no'], 'games' => (int)$m['games'], 'big' => (int)$m['big'], 'reg' => (int)$m['reg'], 'user' => $m['user_name'],
                 'me' => $m['lease'] !== null && (int)$m['user_id'] === $id], $this->rows('SELECT no, games, big, reg, user_id, user_name, lease FROM machines ORDER BY no'))]];
         }
-        if ($method === 'GET' && $route === 'rules') return [200, SlotEngine::RULES];
+        if ($method === 'GET' && $route === 'rules') return [200, SlotEngine::RULES + ['items' => self::ITEMS]];
         $no = is_array($b) ? filter_var($b['no'] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1, 'max_range' => self::MACHINES]]) : false;
         if (!$no) return [400, ['error' => 'no']];
         $lease = is_string($b['lease'] ?? null) ? $b['lease'] : '';
@@ -236,6 +248,7 @@ SQL);
             case 'GET machine': return $this->machine($no, $lease, $id, preg_match('/^[0-9]{1,15}$/', (string)($b['since'] ?? '')) ? (int)$b['since'] : -1, $v2);
             case 'POST start': return $this->start($no, $id, (string)$u['name'], $v2, $b['player'] ?? null);
             case 'POST spin': return $this->spin($no, $lease, $id, $b);
+            case 'POST item': return $this->item($no, $lease, $id, $b, $closed);
             case 'POST save': return $this->save($no, $lease, $id, (string)$u['name'], $b);
             case 'POST release': return $this->release($no, $lease, $id, $b);
         }
@@ -289,7 +302,7 @@ SQL);
             // 平均で PACE 秒に1回まで。早く届いた分は、1ゲームだけ先に受け付ける
             $now = microtime(true); $pace = getenv('SLOT_PACE'); $pace = $pace !== false && $pace !== '' ? (float)$pace : self::PACE; $next = $s['next'] ?? 0;
             if ($now < $next - $pace) return [429, ['error' => 'fast', 'wait' => (int)ceil(($next - $pace - $now) * 1000)]];
-            $win = $this->record($r, $e, $m, $s['win'] ?? null, $id);
+            $win = $this->record($r, $e, $m, $s['win'] ?? null, $id); $e->monitor = $this->monitor($id);
             $out = ['n' => $n] + $e->spin($e->fixedBet() ? 3 : $b['bet'], intdiv(time() + 32400, 86400), $boost);
             if (!$this->debug) unset($out['debug']);
             if ($out['after']['end']) $this->ended($win, $out['after']['end']['pay']);
@@ -297,6 +310,42 @@ SQL);
             $this->run('UPDATE machines SET played_at = ? WHERE no = ?', [time(), $no]);
             $this->levers($no, 1);
             $this->savePlayer($id, $m['user_name'], $e->m['player']);
+            return [200, $out];
+        });
+    }
+    // 券を使う：前のゲームを確定してから働かせる。呼び出し側は 200 以外で券を戻すので、断る時は何も変えない（確かめ終わるまで書き込まない）。
+    // 同じ key の送り直しには、席を立った後や閉店の後でも、働かせずに前と同じ返事を返す（ここで断ると、働いた券が戻ってしまう）
+    private function item(int $no, string $lease, int $id, array $b, bool $closed): array {
+        $item = $b['item'] ?? null; $key = $b['key'] ?? null; $n = $b['n'] ?? null; $landed = $b['landed'] ?? null;
+        if (!in_array($item, self::ITEMS, true) || !is_string($key) || preg_match('/\A[a-z0-9]{8,40}\z/', $key) !== 1) return [422, ['error' => 'invalid']];
+        return $this->tx(function () use ($no, $lease, $id, $item, $key, $n, $landed, $closed): array {
+            if ($old = $this->row('SELECT item, reply FROM item_uses WHERE user_id = ? AND key = ?', [$id, $key])) return $old['item'] === $item ? [200, json_decode($old['reply'], true)] : [422, ['error' => 'invalid']];
+            if ($closed) return [503, ['error' => 'maintenance']];
+            $m = $this->seat($no, $lease, $id);
+            if (!$m) return [409, ['error' => 'lost']];
+            $s = json_decode($m['state'], true) ?: [];
+            if (!isset($s['n']) || !is_int($n)) return [422, ['error' => 'invalid']];
+            if ($n !== $s['n']) return [409, ['error' => 'order']];
+            $e = self::engine($m, $s, $this->player($id));
+            if (!$e->accepts($landed)) return [422, ['error' => 'invalid']];
+            $extra = array_intersect_key($s, self::SPIN); unset($extra['prev']);
+            if ($e->prev) {
+                $extra['win'] = $this->record($e->commit($landed), $e, $m, $s['win'] ?? null, $id);
+                $this->savePlayer($id, $m['user_name'], $e->m['player']);
+            } else $extra['win'] = $s['win'] ?? null;
+            $e->item($item);
+            $this->store($no, $e, $extra);
+            $set = $old = (int)$m['setting']; $kind = rtrim($item, '0..9'); $value = (int)substr($item, strlen($kind));
+            if ($kind === 'set') $set = min(6, $set + $value);
+            if ($kind === 'high') $set = random_int($value, 6);
+            if ($set !== $old) $this->run('UPDATE machines SET setting = ? WHERE no = ?', [$set, $no]);
+            if ($kind === 'flag' || $kind === 'mode') { // 効いている間なら、残り時間に足す。閉店で終わる
+                $until = time() + ($this->monitor($id)[$kind] ?? 0) + $value * 60; $close = self::closeIn();
+                if ($close !== null) $until = min($until, time() + $close);
+                $this->run("INSERT INTO monitors(user_id, $kind) VALUES(?, ?) ON CONFLICT(user_id) DO UPDATE SET $kind = excluded.$kind", [$id, $until]);
+            }
+            $out = ['item' => $item] + ($item === 'look' ? ['set' => $set] : []) + ['machine' => $this->view($no, $lease, $id, true)];
+            $this->run('INSERT INTO item_uses(user_id, key, item, no, reply, created_at) VALUES(?, ?, ?, ?, ?, ?)', [$id, $key, $item, $no, json_encode($out, JSON_THROW_ON_ERROR), time()]);
             return [200, $out];
         });
     }
