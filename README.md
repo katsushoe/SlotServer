@@ -16,7 +16,6 @@
 | `tools/measure.php` | 設定ごとのボーナス確率・機械割・当選のきっかけの内訳を、何億回も回して測る |
 | `tools/measure.rs` | `measure.php` から呼ぶ計算の部分。`SlotEngine.php` の写しで、確率表は `SlotEngine.php` から受け取る |
 | `tools/make_vectors.php` | 照合用データを、今の `SlotEngine.php` から作り直す |
-| `backup_tray/` | サーバーの日次バックアップを Windows のPCへ取得する常駐アプリ。使い方・設定・自動起動・テスト：[docs/backup-tray.md](docs/backup-tray.md) |
 
 直接の公開用の入口はありません。WonderDungeon の `server/slot.php`（公開版）と `tools/slot_worker.php`（手元用）が `api/slot/…` を受けて呼びます。
 
