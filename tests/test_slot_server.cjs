@@ -122,6 +122,24 @@ async function check(name, start, release) {
     const race = await Promise.all([1, 2, 3, 1, 2, 3].map(u => api(u, 'POST', 'start', { v: 2, no: 55 })));
     assert(race.some(r => r.status === 200) && race.every(r => [200, 409].includes(r.status)) && new Set(race.map((r, i) => r.status === 200 && i % 3).filter(x => x !== false)).size === 1, 'race: ' + race.map(r => r.status));
     assert.deepEqual(sql(db, 'SELECT setting FROM machines ORDER BY no').map(r => r[0]), sets, 'settings never change');
+    // 利用者1人分の記録の削除：件数を見るだけでは何も変わらず、--yes で、その人の分だけを消す
+    const tables = ['players', 'wins', 'sits', 'item_uses', 'monitors', 'set_items'], secret = 'ケシテネ4';
+    const s5 = seat(4, 60, (await api(4, 'POST', 'start', { v: 2, no: 60, name: secret })).json);
+    await aim(s5, 'big'); await land(s5, 'big');
+    for (const item of ['set1', 'flag30']) { const r = await api(4, 'POST', 'item', { no: 60, lease: s5.lease, n: s5.n, item, key: 'delete' + item, landed: null }); assert.equal(r.status, 200, item + JSON.stringify(r.json)); }
+    const del = (...args) => spawnSync('php', ['php/user_delete.php', ...args], { cwd: root, env, encoding: 'utf8' });
+    const owned = id => tables.map(t => sql(db, `SELECT COUNT(*) FROM ${t} WHERE user_id = ?`, id)[0][0]), others = () => JSON.stringify([...tables.map(t => sql(db, `SELECT * FROM ${t} WHERE user_id <> 4`)), sql(db, 'SELECT * FROM machines WHERE no <> 60')]);
+    const totals = () => sql(db, 'SELECT setting, mode, games, big, reg, graph, log FROM machines WHERE no = 60'), full = () => JSON.stringify([...tables, 'machines'].map(t => sql(db, `SELECT * FROM ${t}`)));
+    assert.deepEqual(owned(4), [1, 1, 1, 2, 1, 1]); const all = full(), rest = others(), total = totals();
+    let r = del(db, '4'); assert.equal(r.status, 0, r.stderr); assert.match(r.stdout, /^machines: 1\nplayers: 1\nwins: 1\nsits: 1\nitem_uses: 2\nmonitors: 1\nset_items: 1\nまだ消していません/); assert.equal(full(), all, 'counting changes nothing');
+    for (const args of [[], [db], [db, 'x'], [db, '0'], [db, '4', '--no'], [db, '4', '--yes', '5']]) assert.equal(del(...args).status, 2, 'usage: ' + args); assert.equal(full(), all, 'wrong arguments change nothing');
+    r = del(db, '4', '--yes'); assert.equal(r.status, 0, r.stderr); assert.match(r.stdout, /machines: 1\n.*利用者 4 の記録を消しました/s);
+    assert.deepEqual(owned(4), [0, 0, 0, 0, 0, 0]); assert.equal(others(), rest, 'other users stay'); assert.deepEqual(totals(), total, 'the machine keeps its totals');
+    assert.deepEqual(sql(db, "SELECT user_id, user_name, lease, played_at, json_extract(state, '$.n'), json_extract(state, '$.last') FROM machines WHERE no = 60"), [[null, null, null, null, null, null]], 'the seat is freed');
+    for (const f of [db, db + '-wal']) assert(!fs.existsSync(f) || !fs.readFileSync(f).includes(secret), 'the name is not left in ' + path.basename(f));
+    assert.equal((await play(s5)).status, 409, 'cannot go on'); assert.deepEqual(owned(4), [0, 0, 0, 0, 0, 0]);
+    r = del(db, '4', '--yes'); assert.equal(r.status, 0); assert.match(r.stdout, /machines: 0\nplayers: 0\n/); assert.equal(others(), rest, 'deleting again changes nothing');
+    const n60 = await api(2, 'POST', 'start', { v: 2, no: 60 }); assert(n60.status === 200 && n60.json.machine.after.bonus.type === 'big', 'the next player continues the machine'); await api(2, 'POST', 'release', { no: 60, lease: n60.json.lease });
     await maintenance(name, db, start, release, sets);
     console.log('PASS', name);
   } catch (e) { console.error(name, log); throw e; } finally { child.kill(); }
@@ -170,6 +188,7 @@ async function maintenance(name, db, start, release, sets) {
   assert.equal(execFileSync('php', ['-r', 'require "php/SlotServer.php"; echo SlotServer::MAINTENANCE;'], { cwd: root }).toString(), '3-6', 'open from 6:00 to 3:00');
   const wrong = path.join(dir, 'nothing.db'), r = spawnSync('php', ['php/cron.php', wrong], { cwd: root });
   assert(r.status === 1 && !fs.existsSync(wrong), 'a wrong path is an error and creates nothing');
+  const wrongDelete = spawnSync('php', ['php/user_delete.php', wrong, '1', '--yes'], { cwd: root }); assert(wrongDelete.status === 1 && !fs.existsSync(wrong), 'user_delete creates nothing');
   // 前からのデータベース：記録を残したまま列を加える。加えるのは1回だけ
   const oldDb = path.join(dir, 'old.db'); // 座っている人がいる
   execFileSync('python', ['-c', 'import sqlite3,sys\nc=sqlite3.connect(sys.argv[1])\nc.execute("CREATE TABLE wins(id INTEGER PRIMARY KEY AUTOINCREMENT, no INTEGER NOT NULL, user_id INTEGER NOT NULL, name TEXT NOT NULL, type TEXT NOT NULL, games INTEGER NOT NULL, created_at INTEGER NOT NULL)")\nc.execute("INSERT INTO wins VALUES(7, 3, 1, \'x\', \'big\', 55, 1)")\nc.execute("CREATE TABLE machines(no INTEGER PRIMARY KEY, setting INTEGER NOT NULL, mode TEXT NOT NULL DEFAULT \'A\', state TEXT NOT NULL DEFAULT \'{}\', games INTEGER NOT NULL DEFAULT 0, big INTEGER NOT NULL DEFAULT 0, reg INTEGER NOT NULL DEFAULT 0, graph TEXT NOT NULL DEFAULT \'{}\', log TEXT NOT NULL DEFAULT \'[]\', user_id INTEGER, user_name TEXT, lease TEXT, played_at INTEGER)")\nc.execute("INSERT INTO machines(no, setting, user_id, user_name, lease, played_at) VALUES(3, 1, 1, \'x\', \'l\', 4000000000)")\nc.commit()', oldDb]);

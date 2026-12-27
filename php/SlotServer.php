@@ -149,6 +149,30 @@ SQL);
         return $this->run('UPDATE machines SET ' . self::FREE . ' WHERE lease IS NOT NULL AND played_at < ?', [time() - ($idle !== false && $idle !== '' ? (int)$idle : self::IDLE)])->rowCount();
     }
 
+    // 利用者1人分の記録を消す（user_delete.php から呼ぶ）。表ごとの件数を返す。$delete が false なら、数えるだけで何も変えない。
+    // 台のゲーム数・グラフなどは残す。座っている台は、席を立った時と同じく、ゲームの途中の内容を消して空ける（最後のゲームは、仮に確定した内容のまま）
+    public function deleteUser(int $id, bool $delete): array {
+        return $this->tx(function () use ($id, $delete): array {
+            $seats = $this->rows('SELECT * FROM machines WHERE user_id = ?', [$id]); $n = ['machines' => count($seats)];
+            if ($delete) foreach ($seats as $m) {
+                $s = json_decode($m['state'], true) ?: [];
+                $e = self::engine($this->current($m), $s); $e->sit(); $this->store((int)$m['no'], $e, ['win' => $s['win'] ?? null]);
+                $this->run('UPDATE machines SET ' . self::FREE . ' WHERE no = ?', [$m['no']]);
+            }
+            foreach (['players', 'wins', 'sits', 'item_uses', 'monitors', 'set_items'] as $t) { // sits は、台を空けて着席の記録を閉じた後に消す
+                $n[$t] = (int)$this->row("SELECT COUNT(*) AS n FROM $t WHERE user_id = ?", [$id])['n'];
+                if ($delete) $this->run("DELETE FROM $t WHERE user_id = ?", [$id]);
+            }
+            return $n;
+        });
+    }
+    // データベースのファイルを詰め直し、消したり書き換えたりした前の内容を、空いた場所と、書き込みの途中のファイル（-wal）に残さない。
+    // 終わるまで、ほかの書き込みは待つ。ほかの人が使っていてできなければ例外
+    public function compact(): void {
+        $this->db->exec('VACUUM');
+        if ((int)$this->row('PRAGMA wal_checkpoint(TRUNCATE)')['busy']) throw new RuntimeException('データベースが使用中です');
+    }
+
     // ---------- 受け取った値の確認：決まった項目だけを、範囲を確かめて取り出す。おかしければ null ----------
     private static function int($v, int $min, int $max): bool { return is_int($v) && $v >= $min && $v <= $max; }
     private static function stat($s): ?array {
