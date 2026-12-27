@@ -10,7 +10,8 @@ final class SlotServer {
     public const MACHINES = 100;       // 台の数（001〜100）
     public const IDLE = 2400;          // この秒数（40分）を超えてプレイしていない台は解放する（テストでは環境変数 SLOT_IDLE で変えられる）
     public const MAX_BODY = 256 * 1024; // 受け取る本文の上限（呼び出し側で確かめる）
-    public const MAINTENANCE = '0-9';  // メンテナンスの時間（日本時間の何時から何時まで。テストでは環境変数 SLOT_MAINTENANCE で変えられ、'0-0' で無し）
+    public const MAINTENANCE = '3-6';  // メンテナンスの時間。営業は6時から翌日の3時まで（日本時間の何時から何時まで。テストでは環境変数 SLOT_MAINTENANCE で変えられ、'0-0' で無し）
+    private const DAY = 32400 - 3 * 3600; // 「1日」の数え方。日本時間（+9時間）の、閉店の3時で日付を替える（0時をまたいで遊んでも、同じ日の続きにする）
     private const SET_TIME = 3600;     // 設定を変える券が効く秒数
     private const NEWS = 600;          // 画面を開いた時にテロップへ流す、過去の大当たりの範囲（秒）
     private const WIN_GAP = 10;        // 同じユーザーの大当たりの知らせは、この秒数に1回まで（本物のボーナスは、必ずこれより長く間が空く）
@@ -20,6 +21,7 @@ final class SlotServer {
     private const SPIN = ['n' => 1, 'last' => 1, 'prev' => 1, 'next' => 1];
     // 使える券。枚数と代金は呼び出し側が受け持つ。取り決めは WonderDungeon の docs/slot-server-design.md の10章
     private const ITEMS = ['bonus', 'mcherry', 'set1', 'set3', 'high4', 'high5', 'high6', 'look', 'flag30', 'flag60', 'mode30', 'mode60'];
+    private const WAIT = 10;           // ほかの書き込みが終わるのを待つ秒数
     private const FREE = 'user_id = NULL, user_name = NULL, lease = NULL, played_at = NULL';
     private PDO $db;
     private bool $debug;
@@ -29,8 +31,8 @@ final class SlotServer {
         $this->debug = $debug;
         if (!is_dir(dirname($path))) mkdir(dirname($path), 0770, true);
         $this->db = new PDO('sqlite:' . $path, null, null, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION, PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC]);
-        $this->db->exec('PRAGMA busy_timeout=10000');
-        $this->db->exec('PRAGMA journal_mode=WAL');
+        $this->db->exec('PRAGMA busy_timeout=' . self::WAIT * 1000);
+        $this->wal();
         $this->db->exec(<<<SQL
 CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS machines(no INTEGER PRIMARY KEY, setting INTEGER NOT NULL, mode TEXT NOT NULL DEFAULT 'A', state TEXT NOT NULL DEFAULT '{}',
@@ -48,10 +50,19 @@ SQL);
         }
     }
 
+    // 書き込みの方式を WAL にする（切り替えるのは、新しいデータベースを最初に開いた時だけ）。
+    // 切り替えがほかの書き込みと重なると、busy_timeout では待たずに失敗するので、ここで待ってやり直す
+    private function wal(): void {
+        for ($until = microtime(true) + self::WAIT; ; usleep(random_int(20000, 80000))) {
+            try { $this->db->exec('PRAGMA journal_mode=WAL'); return; }
+            catch (PDOException $e) { if (($e->errorInfo[1] ?? 0) !== 5 || microtime(true) >= $until) throw $e; } // 5：SQLITE_BUSY
+        }
+    }
+
     // 表の作り替え。前からのデータベースにも、1回だけ行う（済んだ番号は user_version）
     private function migrate(): void {
         $version = fn(): int => (int)$this->row('PRAGMA user_version')['user_version'];
-        if ($version() >= 5) return;
+        if ($version() >= 6) return;
         $this->tx(function () use ($version): void {
             $v = $version(); // 同時に来た別の要求が済ませていれば、何もしない
             $now = "CAST(strftime('%s', 'now') AS INTEGER)"; $pace = self::PACE;
@@ -64,19 +75,14 @@ SQL);
                 $this->db->exec('CREATE UNIQUE INDEX sits_open ON sits(no) WHERE end_at IS NULL');
                 $this->db->exec("INSERT INTO sits(no, user_id, name, start_at) SELECT no, user_id, COALESCE(user_name, ''), COALESCE(played_at, $now) FROM machines WHERE lease IS NOT NULL"); // いま座っている人は、最後のゲームから数える
             }
-            if ($v < 3) { // 着席の時刻を付けるトリガーと、ユーザーごとの集計。プレイ回数は台を占有した回数、プレイ時間はレバーの回数×4秒、滞在時間は座ってから空くまで（座っている間は今まで）の合計。
+            if ($v < 3) { // 着席の時刻を付けるトリガー（ユーザーごとの集計は 6 で作る）。プレイ回数は台を占有した回数、プレイ時間はレバーの回数×4秒、滞在時間は座ってから空くまで（座っている間は今まで）の合計。
                 // 同じ人が、占有したまま同じ台に座り直した時（画面の開き直しなど）は、1回の占有の続きとする
                 $this->db->exec('DROP TRIGGER IF EXISTS sits_lease');
                 $this->db->exec("CREATE TRIGGER sits_lease AFTER UPDATE OF lease ON machines WHEN (OLD.lease IS NULL) <> (NEW.lease IS NULL) OR OLD.user_id IS NOT NEW.user_id BEGIN
                     UPDATE sits SET end_at = $now WHERE no = OLD.no AND end_at IS NULL;
                     INSERT INTO sits(no, user_id, name, start_at) SELECT NEW.no, NEW.user_id, COALESCE(NEW.user_name, ''), $now WHERE NEW.lease IS NOT NULL;
                 END");
-                // 当日（日本時間）の分は、座った日で数える（0時の全体リセットで必ず席が空くので、日をまたぐ着席は無い）
-                $today = "(start_at + 32400) / 86400 = ($now + 32400) / 86400";
                 $this->db->exec('CREATE INDEX sits_user ON sits(user_id, id)'); // ユーザーID での検索用
-                $this->db->exec('DROP VIEW IF EXISTS play_times');
-                $this->db->exec("CREATE VIEW play_times AS SELECT user_id, (SELECT name FROM sits AS s WHERE s.user_id = sits.user_id ORDER BY id DESC LIMIT 1) AS name, COUNT(*) AS sits, SUM($today) AS sits_today, SUM(levers) AS levers,
-                    SUM(levers) * $pace AS play_seconds, SUM(MAX(0, COALESCE(end_at, $now) - start_at)) AS stay_seconds, MAX(start_at) AS last_start_at, MAX(end_at IS NULL) AS seated FROM sits GROUP BY user_id");
             }
             if ($v < 4) { // 券：使った記録（同じ key の送り直しに、同じ返事を返す）
                 $this->db->exec('CREATE TABLE IF NOT EXISTS item_uses(user_id INTEGER NOT NULL, key TEXT NOT NULL, item TEXT NOT NULL, no INTEGER NOT NULL, reply TEXT NOT NULL, created_at INTEGER NOT NULL, PRIMARY KEY(user_id, key)) WITHOUT ROWID');
@@ -86,7 +92,15 @@ SQL);
                 $this->db->exec('CREATE TABLE monitors(user_id INTEGER PRIMARY KEY, flag INTEGER NOT NULL DEFAULT 0, flag_total INTEGER NOT NULL DEFAULT 0, mode INTEGER NOT NULL DEFAULT 0, mode_total INTEGER NOT NULL DEFAULT 0)');
                 $this->db->exec('CREATE TABLE IF NOT EXISTS set_items(no INTEGER PRIMARY KEY, user_id INTEGER NOT NULL, item TEXT NOT NULL, setting INTEGER NOT NULL, until INTEGER NOT NULL, total INTEGER NOT NULL)');
             }
-            $this->db->exec('PRAGMA user_version = 5');
+            if ($v < 6) { // 営業時間を 9時〜24時から、6時〜翌日3時に変えた。ユーザーごとの集計の当日分は、閉店の3時から数える（全体リセットで必ず席が空くので、日をまたぐ着席は無い）
+                $day = self::DAY; $today = "(start_at + $day) / 86400 = ($now + $day) / 86400";
+                $this->db->exec('DROP VIEW IF EXISTS play_times');
+                $this->db->exec("CREATE VIEW play_times AS SELECT user_id, (SELECT name FROM sits AS s WHERE s.user_id = sits.user_id ORDER BY id DESC LIMIT 1) AS name, COUNT(*) AS sits, SUM($today) AS sits_today, SUM(levers) AS levers,
+                    SUM(levers) * $pace AS play_seconds, SUM(MAX(0, COALESCE(end_at, $now) - start_at)) AS stay_seconds, MAX(start_at) AS last_start_at, MAX(end_at IS NULL) AS seated FROM sits GROUP BY user_id");
+                // 0時に済ませたその日の全体リセットを、3時に済ませたことにする（営業中に入れ替えても、遊んでいる台を空けない）
+                $this->db->exec("UPDATE meta SET value = MIN(value + 10800, $now) WHERE key = 'reset_at'");
+            }
+            $this->db->exec('PRAGMA user_version = 6');
         });
     }
     // レバーの回数を、いまの着席の記録に加える
@@ -297,7 +311,7 @@ SQL);
             $now = microtime(true); $pace = getenv('SLOT_PACE'); $pace = $pace !== false && $pace !== '' ? (float)$pace : self::PACE; $next = $s['next'] ?? 0;
             if ($now < $next - $pace) return [429, ['error' => 'fast', 'wait' => (int)ceil(($next - $pace - $now) * 1000)]];
             $win = $this->record($r, $e, $m, $s['win'] ?? null, $id); $e->monitor = $this->monitor($id, $m);
-            $out = ['n' => $n] + $e->spin($e->fixedBet() ? 3 : $b['bet'], intdiv(time() + 32400, 86400), $boost);
+            $out = ['n' => $n] + $e->spin($e->fixedBet() ? 3 : $b['bet'], intdiv(time() + self::DAY, 86400), $boost);
             if (!$this->debug) unset($out['debug']);
             if ($out['after']['end']) $this->ended($win, $out['after']['end']['pay']);
             $this->store($no, $e, ['n' => $n, 'last' => $out, 'prev' => $e->prev, 'next' => max($now, $next) + $pace, 'win' => $win, 'set' => (int)$m['setting']]);

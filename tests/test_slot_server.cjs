@@ -101,11 +101,21 @@ async function check(name, start, release) {
     const count = () => sql(db, 'SELECT sits, sits_today FROM play_times WHERE user_id = 3'); assert.deepEqual(count(), [[2, 2]]);
     assert.equal((await play(seat(3, 30, d))).status, 200); assert.deepEqual(count(), [[2, 2]], 'a lever is not a play');
     sql(db, 'UPDATE sits SET start_at = start_at - 86400, end_at = end_at - 86400 WHERE no = 30 AND end_at IS NOT NULL'); assert.deepEqual(count(), [[2, 1]]);
+    // 当日は、日本時間の3時から数える。グラフと当選履歴の日付も同じ
+    const today = Math.floor((Date.now() / 1000 + 6 * 3600) / 86400), from = today * 86400 - 6 * 3600, was30 = sql(db, 'SELECT id, start_at FROM sits WHERE no = 30');
+    for (const [at, n] of [[from, 2], [from - 1, 0]]) { sql(db, 'UPDATE sits SET start_at = ? WHERE no = 30', at); assert.deepEqual(count(), [[2, n]], 'the day starts at 3:00'); }
+    for (const [i, at] of was30) sql(db, 'UPDATE sits SET start_at = ? WHERE id = ?', at, i);
+    assert.equal((await api(3, 'GET', 'machine?no=30&since=0&lease=')).json.machine.stat.days.at(-1).d, today, 'day of the graph');
     assert.match(JSON.stringify(sql(db, 'EXPLAIN QUERY PLAN SELECT * FROM play_times WHERE user_id = 3')), /SEARCH sits USING INDEX sits_user/);
     await api(3, 'POST', 'release', { no: 30, lease: d.lease });
     // 350bb45 の版で作ったデータベース：記録を残したまま、集計だけを作り直す
     const kept = sql(db, 'SELECT * FROM sits'); sql(db, 'DROP INDEX sits_user'); sql(db, 'DROP VIEW play_times'); sql(db, 'CREATE VIEW play_times AS SELECT user_id FROM sits'); sql(db, 'PRAGMA user_version = 2');
     await api(3, 'GET', 'hall'); assert.deepEqual(count(), [[2, 1]]); assert.deepEqual(sql(db, 'SELECT * FROM sits'), kept);
+    // 営業時間を変える前（5 まで）のデータベース：0時に済ませた全体リセットを、3時に済ませたことにする。先の時刻にはしない
+    for (const [ago, left] of [[20000, 9200], [100, 0]]) {
+      sql(db, "UPDATE meta SET value = CAST(strftime('%s','now') AS INTEGER) - ?", ago); sql(db, 'PRAGMA user_version = 5'); await api(3, 'GET', 'hall');
+      const [[now, at, v]] = sql(db, "SELECT CAST(strftime('%s','now') AS INTEGER), value, (SELECT user_version FROM pragma_user_version) FROM meta WHERE key = 'reset_at'"); assert(v === 6 && now - at >= left && now - at < left + 60, `reset_at ${now - at}`);
+    }
     // 解放処理が止まっていても、40分を過ぎた台には座れる
     await api(1, 'POST', 'start', { v: 2, no: 20 }); age(2405); assert.equal((await api(2, 'POST', 'start', { v: 2, no: 20 })).status, 200);
     // 同時に押しても、座れるのは1人だけ
@@ -157,6 +167,7 @@ async function maintenance(name, db, start, release, sets) {
   const opt = env => ({ cwd: root, env, stdio: ['ignore', 'ignore', 'pipe'] });
   const count = s => +(/(\d+)台/.exec(s) || [0, 0])[1];
   await check('php', (port, env) => spawn('php', ['-S', `127.0.0.1:${port}`, 'tests/router.php'], opt(env)), env => count(execFileSync('php', ['php/cron.php', env.SLOT_DB], { cwd: root, env }).toString()));
+  assert.equal(execFileSync('php', ['-r', 'require "php/SlotServer.php"; echo SlotServer::MAINTENANCE;'], { cwd: root }).toString(), '3-6', 'open from 6:00 to 3:00');
   const wrong = path.join(dir, 'nothing.db'), r = spawnSync('php', ['php/cron.php', wrong], { cwd: root });
   assert(r.status === 1 && !fs.existsSync(wrong), 'a wrong path is an error and creates nothing');
   // 前からのデータベース：記録を残したまま列を加える。加えるのは1回だけ
@@ -165,6 +176,12 @@ async function maintenance(name, db, start, release, sets) {
   await Promise.all([1, 2, 3, 4].map(() => new Promise((ok, ng) => spawn('php', ['php/cron.php', oldDb], { cwd: root, stdio: 'ignore' }).on('exit', c => c === 0 ? ok() : ng(Error('cron ' + c))))));
   assert.deepEqual(sql(oldDb, 'SELECT * FROM wins'), [[7, 3, 1, 'x', 'big', 55, 1, null, null, null, null, null]]);
   assert.deepEqual(sql(oldDb, 'SELECT no, user_id, name, start_at, end_at, levers FROM sits'), [[3, 1, 'x', 4000000000, null, 0]]);
+  // 新しいデータベースの書き込みの方式（WAL）を切り替える時に、ほかの書き込みと重なっても、終わるまで待つ
+  const newDb = path.join(dir, 'new.db');
+  const writer = spawn('python', ['-c', 'import sqlite3,sys,time\nc=sqlite3.connect(sys.argv[1],isolation_level=None)\nc.execute("CREATE TABLE other(x)")\nc.execute("BEGIN IMMEDIATE")\nprint("ready",flush=True)\ntime.sleep(1.5)\nc.execute("COMMIT")', newDb], { stdio: ['ignore', 'pipe', 'inherit'] });
+  const written = new Promise(r => writer.on('exit', r)); await new Promise((ok, ng) => { writer.stdout.once('data', ok); writer.once('exit', c => ng(Error('writer ' + c))); });
+  const opened = spawnSync('php', ['php/cron.php', newDb], { cwd: root }); assert.equal(opened.status, 0, 'waits for the other writer: ' + opened.stderr); assert.equal(await written, 0);
+  assert.deepEqual([sql(newDb, 'PRAGMA journal_mode'), sql(newDb, 'SELECT COUNT(*) FROM machines')], [[['wal']], [[100]]]);
   await delay(300); fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   console.log('PASS all');
 })().catch(e => { console.error(e); process.exit(1); });

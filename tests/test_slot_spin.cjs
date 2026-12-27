@@ -23,7 +23,7 @@ async function open(extra, fn) {
   try { for (let i = 0; ; i++) { try { await fetch(`http://127.0.0.1:${port}/none`); break; } catch (e) { if (i > 80) throw e; await delay(100); } } await fn(api); }
   catch (e) { console.error(log.split('\n').filter(l => /PHP|Error/.test(l)).join('\n')); throw e; } finally { child.kill(); }
 }
-const error = (r, status, name, what) => assert.deepEqual([r.status, r.json.error], [status, name], what);
+const error = (r, status, name, what) => assert.deepEqual([r.status, r.json.error], [status, name], what ?? name);
 
 (async () => {
   await open({}, async api => {
@@ -174,12 +174,12 @@ const error = (r, status, name, what) => assert.deepEqual([r.status, r.json.erro
     sql("UPDATE meta SET value = 1 WHERE key = 'reset_at'"); const q = { no: 50, lease: 'x', n: 0 }; error(await api(1, 'POST', 'item', { ...q, item: 'bonus', key: newKey() }), 503, 'maintenance');
     assert.deepEqual(monitors(), []); assert.equal((await api(1, 'POST', 'item', { ...q, item: 'flag60', key: keyC })).text, first.text); assert(uses() > 0);
   });
-  // 4秒ルール：1ゲームの余裕を持たせ、平均で4秒に1回まで。送り直しは数えない
-  await open({ SLOT_PACE: '4' }, async api => {
+  // 4秒ルール：1ゲームの余裕を持たせ、平均で決まった秒数に1回まで。送り直しは数えない。PCが重くても結果が変わらないように、600秒にして、待つ代わりに基準の時刻を戻す
+  await open({ SLOT_PACE: '600' }, async api => {
     const { lease } = (await api(1, 'POST', 'start', { no: 20, v: 2 })).json, spin = n => api(1, 'POST', 'spin', { no: 20, lease, n, bet: 3 });
     assert.equal((await spin(1)).status, 200); assert.equal((await spin(2)).status, 200, 'one game ahead'); assert.equal((await spin(2)).status, 200, 'resending');
-    const r = await spin(3); error(r, 429, 'fast'); assert(r.json.wait > 2000 && r.json.wait <= 4000, 'wait ' + r.json.wait); assert.equal(inside(20).n, 2);
-    await delay(r.json.wait); assert.equal((await spin(3)).status, 200); error(await spin(4), 429, 'fast');
+    const r = await spin(3); error(r, 429, 'fast'); assert(r.json.wait > 300000 && r.json.wait <= 600000, 'wait ' + r.json.wait); assert.equal(inside(20).n, 2);
+    sql("UPDATE machines SET state = json_set(state, '$.next', json_extract(state, '$.next') - ?) WHERE no = 20", r.json.wait / 1000); assert.equal((await spin(3)).status, 200); error(await spin(4), 429, 'fast');
   });
   // デバッグモード：台の中身を返し、DEBUGメニューが効く
   await open({ SLOT_DEBUG: '1' }, async api => {

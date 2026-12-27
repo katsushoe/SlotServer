@@ -120,7 +120,7 @@ final class SlotEngine {
     }
     // 賭ける枚数を、台が決めるか（ボーナス中とリプレイの次）
     public function fixedBet(): bool { return $this->m['bonus'] !== null || $this->m['free'] > 0; }
-    // 1ゲーム（commit の後に呼ぶ）。$today：日付（日本時間の通し番号）。画面へ返す内容を返す。debug は、デバッグモード以外では呼び出し側が取り除く
+    // 1ゲーム（commit の後に呼ぶ）。$today：日付（通し番号。日本時間の3時で替わる）。画面へ返す内容を返す。debug は、デバッグモード以外では呼び出し側が取り除く
     public function spin(int $bet, int $today, array $boost = []): array {
         $this->boost = $boost;
         $before = $this->m; $rank = $this->rank();
