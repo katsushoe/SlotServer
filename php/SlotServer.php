@@ -223,7 +223,7 @@ SQL);
 
     // API。$b は GET なら問い合わせの引数、POST なら本文の JSON、$u は確かめ済みのユーザー ['id' => 番号, 'name' => 名前]。[状態コード, 返す内容] を返す
     // hall 全部の台の回数と使っている人、machine 1台の様子と新しい大当たり、start プレイ開始、spin 1ゲームの抽選と保存、item 券を使う、release 解放、rules 確率表と使える券。
-    // 抽選を画面で行う古い版（0.1.17.0 まで）では遊べない。start に v=2 が無ければ座らせず、save には、台が解放された時と同じ返事をする（開いたままの古い画面が、メダルを払い戻して席を立つように）
+    // 抽選を画面で行う古い版（0.1.17.0 まで）では遊べない。start に v=2 が無ければ座らせず、save には、台を空けてから、解放された時と同じ返事をする（開いたままの古い画面は、メダルを払い戻して席を立つが、release は送らない）
     public function handle(string $method, string $route, $b, array $u): array {
         $id = (int)$u['id'];
         $this->resetIfDue();
@@ -242,7 +242,7 @@ SQL);
             case 'POST start': return ($b['v'] ?? null) === 2 ? $this->start($no, $id, (string)$u['name'], $b['player'] ?? null) : [422, ['error' => 'invalid']];
             case 'POST spin': return $this->spin($no, $lease, $id, $b);
             case 'POST item': return $this->item($no, $lease, $id, $b, $closed);
-            case 'POST save': return [409, ['error' => 'lost']];
+            case 'POST save': $this->release($no, $lease, $id, []); return [409, ['error' => 'lost']];
             case 'POST release': return $this->release($no, $lease, $id, $b);
         }
         return [404, ['error' => 'not found']];

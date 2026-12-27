@@ -43,10 +43,18 @@ async function check(name, start, release) {
     const s1 = seat(1, 10, a); assert.equal((await play({ ...s1, user: 2 })).status, 409, 'another user'); assert.equal((await play({ ...s1, lease: 'f'.repeat(32) })).status, 409, 'wrong lease');
     await aim(s1, 'big'); await land(s1, 'big');
     const mine = (await api(1, 'GET', `machine?no=10&since=0&lease=${a.lease}`)).json; assert(mine.machine.mine && mine.machine.n === s1.n && mine.machine.after.bonus.type === 'big' && mine.player.big === 1);
-    // 古い版（0.1.17.0 まで）では遊べない：v 無しでは座れず、save は台が解放された時と同じ返事で、何も変えない
+    // 古い版（0.1.17.0 まで）では遊べない：v 無しでは座れず、save は台が解放された時と同じ返事をする。本人の台でなければ、何も変えない
     const every = () => JSON.stringify(['machines', 'players', 'wins', 'sits'].map(t => sql(db, `SELECT * FROM ${t}`))), was = every();
     for (const v of [undefined, 1, '2']) { const r = await api(3, 'POST', 'start', { v, no: 11 }); assert.deepEqual([r.status, r.json.error], [422, 'invalid'], 'v ' + v); }
-    const stale = await api(1, 'POST', 'save', { no: 10, lease: a.lease, state: { mode: 'I', stock: 99 }, stat: stat(), player: stat({ games: 500 }), win: 'big' }); assert.deepEqual([stale.status, stale.json.error], [409, 'lost']); assert.equal(every(), was, 'nothing is saved');
+    const save = async (user, no, lease) => { const r = await api(user, 'POST', 'save', { no, lease, state: { mode: 'I', stock: 99 }, stat: stat(), player: stat({ games: 500 }), win: 'big' }); assert.deepEqual([r.status, r.json.error], [409, 'lost']); };
+    await save(2, 10, a.lease); await save(1, 10, 'f'.repeat(32)); await save(1, 10); await save(1, 12, a.lease); assert.equal(every(), was, 'nothing is saved');
+    // 古い版で座ったままの本人の台（通し番号 n が無い）は、送られた内容を保存せずに空ける。ほかの台は変わらない
+    const old = (await api(3, 'POST', 'start', { v: 2, no: 90 })).json; sql(db, "UPDATE machines SET state = json_remove(json_set(state, '$.stock', 2), '$.n') WHERE no = 90");
+    const content = () => JSON.stringify([sql(db, 'SELECT mode, setting, state, games, big, reg, graph, log FROM machines WHERE no = 90'), sql(db, 'SELECT * FROM machines WHERE no <> 90'), sql(db, 'SELECT * FROM players'), sql(db, 'SELECT * FROM wins')]), before = content();
+    await save(3, 90, old.lease); assert.equal(content(), before, 'only the seat is freed');
+    assert.deepEqual(sql(db, 'SELECT user_id, user_name, lease, played_at FROM machines WHERE no = 90'), [[null, null, null, null]]); assert.equal(sql(db, 'SELECT COUNT(*) FROM sits WHERE no = 90 AND end_at IS NULL')[0][0], 0, 'sit is closed');
+    const freed = every(); await save(3, 90, old.lease); assert.equal(every(), freed, 'saving again changes nothing');
+    const next = await api(2, 'POST', 'start', { v: 2, no: 90 }); assert.equal(next.status, 200, 'others can sit'); await api(2, 'POST', 'release', { no: 90, lease: next.json.lease }); sql(db, 'DELETE FROM sits WHERE no = 90'); // 後で数えるプレイ回数に入れない
     // 大当たりは全員に届く
     const news = (await api(2, 'GET', 'machine?no=1&since=0&lease=')).json;
     assert.deepEqual(news.wins, [{ id: 1, no: 10, name: 'アキ', type: 'big' }]); assert.equal(news.last, 1);
@@ -84,11 +92,11 @@ async function check(name, start, release) {
     age(2390); assert.equal((await play(s2)).status, 200); assert(sql(db, 'SELECT strftime(\'%s\',\'now\') - played_at FROM machines WHERE no = 20')[0][0] < 60, 'playing resets the clock');
     age(2405); assert.equal(release(env), 1); assert.equal(await user(), null, 'released after 40 minutes');
     assert.equal((await play(s2)).status, 409);
-    const c = (await api(3, 'POST', 'start', { v: 2, no: 30 })).json, s4 = seat(3, 30, c);
+    const began = Date.now(), c = (await api(3, 'POST', 'start', { v: 2, no: 30 })).json, s4 = seat(3, 30, c);
     for (let i = 0; i < 12; i++) assert.equal((await play(s4)).status, 200);
     sql(db, 'UPDATE sits SET start_at = start_at - 100 WHERE no = 30'); sql(db, 'UPDATE machines SET user_id = NULL, user_name = NULL, lease = NULL, played_at = NULL WHERE no = 30');
     const d = (await api(3, 'POST', 'start', { v: 2, no: 30 })).json; sql(db, 'UPDATE sits SET start_at = start_at - 50 WHERE no = 30 AND end_at IS NULL');
-    const [t] = sql(db, 'SELECT name, sits, levers, play_seconds, stay_seconds, seated FROM play_times WHERE user_id = 3'); assert.deepEqual([...t.slice(0, 4), t[5]], ['<b>', 2, 12, 48, 1]); assert(t[4] >= 150 && t[4] < 165, 'stay ' + t[4]);
+    const [t] = sql(db, 'SELECT name, sits, levers, play_seconds, stay_seconds, seated FROM play_times WHERE user_id = 3'); assert.deepEqual([...t.slice(0, 4), t[5]], ['<b>', 2, 12, 48, 1]); const took = Math.ceil((Date.now() - began) / 1000) + 1; assert(t[4] >= 150 && t[4] <= 150 + took, `stay ${t[4]}, took ${took}`); // 実際にかかった秒数までは延びる
     // プレイ回数（台を占有した回数）：昨日の分は、総回数にだけ入る。ユーザーID で1人分を引ける
     const count = () => sql(db, 'SELECT sits, sits_today FROM play_times WHERE user_id = 3'); assert.deepEqual(count(), [[2, 2]]);
     assert.equal((await play(seat(3, 30, d))).status, 200); assert.deepEqual(count(), [[2, 2]], 'a lever is not a play');
