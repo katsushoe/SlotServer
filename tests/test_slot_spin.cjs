@@ -1,4 +1,4 @@
-// spin・item・rules と、新しい版（v=2）の start・machine・release のテスト。使い捨てのデータベースで起動して確かめる。抽選の中身は test_slot_engine.cjs で確かめる。
+// spin・item・rules と、start・machine・release のテスト。使い捨てのデータベースで起動して確かめる。抽選の中身は test_slot_engine.cjs で確かめる。
 // 実行: node tests/test_slot_spin.cjs（php と、データベースの確認に使う python が必要）
 const { spawn, execFileSync } = require('node:child_process');
 const fs = require('node:fs'), os = require('node:os'), path = require('node:path'), net = require('node:net'), assert = require('node:assert/strict');
@@ -88,15 +88,8 @@ const error = (r, status, name, what) => assert.deepEqual([r.status, r.json.erro
     const c = await sit(2, 10); assert(c.machine.after.lamp && c.machine.after.free === 0 && !c.machine.after.heaven); error(await spin({ n: 1 }), 409, 'lost');
     // 遊ぶと、40分を数え直す
     sql('UPDATE machines SET played_at = 1 WHERE no = 10'); a.lease = c.lease; await spin({ n: 1 }, 2); assert(sql('SELECT played_at FROM machines WHERE no = 10')[0][0] > 1);
-    // 古い版との両立：v=2 の台は save を、v 無しの台は spin を断る。古い版には、今までの項目だけを返す
-    const st = { mode: 'B', loop: null, flag: null, stock: 1, stockLoop: 60, bonus: null, d: 0, hit: 0, through: 2, jiji: false, since: 40, stay: 3 }, stat = { games: 12, big: 1, reg: 0, diff: -30, days: [], log: [] };
-    const save = (lease, no) => api(2, 'POST', 'save', { no, lease, state: st, stat, player: stat, win: null });
-    error(await save(c.lease, 10), 422, 'invalid', 'save on a v2 seat');
-    const old = (await api(2, 'POST', 'start', { no: 10 })).json; assert.deepEqual(Object.keys(old), ['lease', 'closeIn', 'machine', 'player']); assert.deepEqual(Object.keys(old.machine.state).sort(), Object.keys(st).sort()); assert(old.machine.set >= 1);
-    error(await api(2, 'POST', 'spin', { no: 10, lease: old.lease, n: 1, bet: 3 }), 422, 'invalid', 'spin on an old seat'); assert.equal((await look(2, 10, old.lease)).json.machine.n, null, 'the new game sees that it must sit again');
-    assert.equal((await save(old.lease, 10)).status, 200); const back = await sit(2, 10); assert.equal(back.machine.after.stat.games, 12); m = inside(10); assert(m.mode === 'B' && m.stock === 1 && m.stockLoop === 60 && m.since === 40, 'the machine goes on');
     // デバッグモードでなければ、DEBUGメニューは効かない
-    a.lease = back.lease; const x = hidden(await spin({ n: 1, boost: ['mcherry'] }, 2), 'boost'); assert(!('debug' in x));
+    const x = hidden(await spin({ n: 2, boost: ['mcherry'] }, 2), 'boost'); assert(!('debug' in x));
     // 当選のきっかけ：天井と、貯まった分
     const cause = async (o, by, mode) => { put(10, { flag: null, bonus: null, quiet: false, free: 0, d: 0, hit: 0, loop: null, lit: null, ...o }); const no = inside(10).n + 1, r = await spin({ n: no }, 2); assert.equal(r.status, 200); const m = inside(10); assert(m.flag); return m.lit; };
     assert.equal((await cause({ mode: 'H', stay: 98 })).mode, 'H'); assert.deepEqual(await cause({ mode: 'D', stock: 1, bonus: { type: 'big', left: 1, pay: 5 } }), { by: 'stock', mode: 'D' });
@@ -133,8 +126,8 @@ const error = (r, status, name, what) => assert.deepEqual([r.status, r.json.erro
     put(no, normal); await use('mcherry'); assert.equal((await spin()).json.role, 'mcherry'); await spin({ landed: 'miss' }); assert.equal(inside(no).cherry, 0, 'missing it does not give it again');
     put(no, normal); await use('mcherry'); put(no, { mode: 'C', flag: 'big' }); assert.equal((await spin({ bet: 1 })).json.role, 'mcherry');
     put(no, normal); await use('mcherry'); put(no, { mode: 'E', bonus: { type: 'reg', left: 2, pay: 0 } }); for (const left of [1, 0]) { assert.notEqual((await spin()).json.role, 'mcherry'); assert.equal(inside(no).cherry, 1, 'kept in a bonus ' + left); } assert.equal((await spin()).json.role, 'mcherry', 'the first game after the bonus');
-    // 画面の開き直しでは消えず、古い版の画面には見せない
-    put(no, normal); await use('mcherry'); const old = (await api(1, 'POST', 'start', { no })).json; assert(!('cherry' in old.machine.state)); s = (await api(1, 'POST', 'start', { no, v: 2 })).json; n = 0; assert.equal((await spin()).json.role, 'mcherry');
+    // 画面の開き直しでは消えない
+    put(no, normal); await use('mcherry'); s = (await api(1, 'POST', 'start', { no, v: 2 })).json; n = 0; assert.equal((await spin()).json.role, 'mcherry');
     // 設定を変える券：60分。値はいつも元の設定から決め、最後に使った券だけが効く。元の設定は変えず、返事には券の id だけを入れる
     const up = () => sql('SELECT user_id, item, setting, until, total FROM set_items WHERE no = ?', no)[0], now = async () => (await use('look')).json.set, expire = () => sql('UPDATE set_items SET until = 1');
     put(no, normal); for (const [item, from, to] of [['set1', 1, 2], ['set1', 6, 6], ['set3', 1, 4], ['set3', 4, 6], ['high6', 2, 6], ['set1', 2, 3], ['set1', 2, 3]]) {
@@ -152,7 +145,6 @@ const error = (r, status, name, what) => assert.deepEqual([r.status, r.json.erro
     // 効果は台に付く：次に座った人にも効くが、券は見せない。使った人が別の台へ移っても付いて行かず、戻ると続きが見える
     put(no, normal); await use('set3'); const other = (await api(1, 'POST', 'start', { no: 43, v: 2 })).json; assert(!('monitor' in other.machine.after)); const g2 = (await api(2, 'POST', 'start', { no, v: 2 })).json; assert(!('monitor' in g2.machine.after));
     assert.equal((await api(2, 'POST', 'item', { no, lease: g2.lease, n: 0, item: 'look', key: newKey() })).json.set, 5); assert(!('monitor' in (await api(2, 'POST', 'spin', { no, lease: g2.lease, n: 1, bet: 3 })).json.after)); await api(2, 'POST', 'release', { no, lease: g2.lease, n: 1 });
-    const old2 = (await api(1, 'POST', 'start', { no })).json; assert.equal(old2.machine.set, 5, 'the old game draws with it'); assert(!('set' in old2.machine.state));
     s = (await api(1, 'POST', 'start', { no, v: 2 })).json; n = 0; assert.equal(s.machine.after.monitor.set.value, 'set3'); expire();
     setTo(3); const look = await use('look'); assert.equal(look.json.set, 3); assert.deepEqual(Object.keys(look.json), ['item', 'set', 'machine']);
     // モニター：使った人の返事にだけ、効いている方だけを入れる。使い足すと延びる
@@ -167,8 +159,6 @@ const error = (r, status, name, what) => assert.deepEqual([r.status, r.json.erro
     await api(1, 'POST', 'release', { no, lease: s.lease, n }); assert('monitor' in (await api(1, 'POST', 'start', { no: 41, v: 2 })).json.machine.after); hidden(await api(2, 'POST', 'start', { no, v: 2 }), 'another player');
     assert.equal((await use('bonus', { key })).text, b1.text, 'the same reply after leaving');
     sql('UPDATE monitors SET flag = 1, mode = 1'); s = (await api(1, 'POST', 'start', { no: 41, v: 2 })).json; assert(!('monitor' in s.machine.after));
-    // 古い版（v 無し）で座った台では使えない
-    const o1 = (await api(3, 'POST', 'start', { no: 42 })).json; error(await api(3, 'POST', 'item', { no: 42, lease: o1.lease, n: 0, item: 'look', key: newKey() }), 422, 'invalid');
     // 途中で失敗したら、券の働きも残らない
     sql("CREATE TRIGGER fail BEFORE INSERT ON item_uses BEGIN SELECT RAISE(ABORT, 'test'); END"); const row = () => JSON.stringify([sql('SELECT * FROM machines WHERE no = 41'), monitors()]), r0 = row();
     for (const item of ['bonus', 'set3', 'flag30']) { await api(1, 'POST', 'item', { no: 41, lease: s.lease, n: 0, item, key: newKey() }).catch(() => 0); assert.equal(row(), r0, item + ' rolls back'); } sql('DROP TRIGGER fail');

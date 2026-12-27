@@ -67,7 +67,7 @@ final class SlotEngine {
     // レバーで決まり、止まってから台に写す項目
     private const NEXT = ['mode' => 1, 'loop' => 1, 'flag' => 1, 'stock' => 1, 'stockLoop' => 1, 'd' => 1, 'hit' => 1, 'through' => 1, 'jiji' => 1, 'since' => 1, 'stay' => 1, 'lit' => 1];
     public const STAT = ['games' => 0, 'big' => 0, 'reg' => 0, 'diff' => 0, 'days' => [], 'log' => []];
-    // 台：save で受け取っていた項目と、quiet 未告知、free リプレイの枚数、heaven 超天国の曲、stat この台の記録、player 自分の累計、
+    // 台：mode モード、loop 天国・超天国のフラグ、flag 当選、stock 貯まった数、bonus ボーナスの途中、d・hit 終了後の32ゲーム、through スルー、since・stay 天井まで、quiet 未告知、free リプレイの枚数、heaven 超天国の曲、stat この台の記録、player 自分の累計、
     // lit 当選のきっかけと、その時のモード（記録用。抽選には使わない）：by は direct 表で直接、役の名前、after ボーナス終了後の32ゲーム、ceiling 天井、stock 貯まった分、item 券、
     // cherry 券で決まった中段チェリーの、残りの回数
     public const MACHINE = ['mode' => 'A', 'loop' => null, 'flag' => null, 'stock' => 0, 'stockLoop' => 0, 'bonus' => null, 'd' => 0, 'hit' => 0, 'through' => 0, 'jiji' => false, 'since' => 0, 'stay' => 0,

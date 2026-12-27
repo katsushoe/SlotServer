@@ -10,8 +10,8 @@
 | `php/SlotServer.php` | 本体（公開版と、手元で遊ぶ時の `tools/serve.py` の両方で使う）。`(new SlotServer($db))->handle($method, $route, $body, ['id' => …, 'name' => …])` が `[状態コード, 返す内容]` を返す。2つ目の引数を `true` にするとデバッグモード（手元用。公開版では渡さない） |
 | `php/SlotEngine.php` | 確率表と、1ゲームの抽選の計算。**確率と規則の正本**。`SlotServer.php` が読み込むので、同じフォルダーに置く |
 | `php/cron.php` | Cron で1分ごとに動かす定期処理（全体リセットと、台の解放） |
-| `tests/test_slot_server.cjs` | API・定期処理・メンテナンスを確かめるテスト（古い版のゲームの `save` を含む） |
-| `tests/test_slot_spin.cjs` | `spin`・`item`・`rules` と、新しい版（`v=2`）の API を確かめるテスト |
+| `tests/test_slot_server.cjs` | API・定期処理・メンテナンスを確かめるテスト |
+| `tests/test_slot_spin.cjs` | `spin`・`item`・`rules` と、`start`・`machine`・`release` の抽選に関わる動きを確かめるテスト |
 | `tests/test_slot_engine.cjs` | 抽選が、照合用データと1ゲームずつ一致することを確かめるテスト |
 | `tools/measure.php` | 設定ごとのボーナス確率・機械割・当選のきっかけの内訳を、何億回も回して測る |
 | `tools/measure.rs` | `measure.php` から呼ぶ計算の部分。`SlotEngine.php` の写しで、確率表は `SlotEngine.php` から受け取る |
@@ -26,12 +26,12 @@ WonderDungeon では `api/slot/` の下に置かれ、すべてログイン（`X
 | API | 渡すもの | 返すもの・働き |
 | --- | --- | --- |
 | `GET hall` | なし | `maintenance`・`closeIn` と、100台の一覧 `machines`（`no`・ゲーム数・BIG・REG・遊んでいる人の名前 `user`・自分の台か `me`） |
-| `GET machine` | `no`・`since`・`lease` | `maintenance`・`closeIn`、台の様子 `machine`、自分の累計 `player`、`since` より後の全ユーザーの大当たり `wins` と最後の番号 `last`。5秒ごとの更新に使う。古い版には、設定とモードを、遊んでいる本人にだけ返す |
-| `POST start` | `no`・`name` | プレイ開始。台を占有し `lease` と `closeIn` を返す。使用中は 409 `busy` |
+| `GET machine` | `no`・`since`・`lease` | `maintenance`・`closeIn`、台の様子 `machine`、自分の累計 `player`、`since` より後の全ユーザーの大当たり `wins` と最後の番号 `last`。5秒ごとの更新に使う。遊んでいる本人にだけ、`after` と `n` を返す |
+| `POST start` | `v`（必ず 2）・`no`・`player` | プレイ開始。台を占有し `lease` と `closeIn` を返す。使用中は 409 `busy` |
 | `POST spin` | `no`・`lease`・`n`・`bet`・`landed` | 1ゲームの抽選と保存（下の「抽選」） |
 | `POST item` | `no`・`lease`・`n`・`landed`・`item`・`key` | 券を使う（下の「券」） |
 | `GET rules` | なし | 確率・払い出し・機械割の表と、使える券の一覧 `items` |
-| `POST save` | `no`・`lease`・`state`・`stat`・`player`・`win` | 古い版（0.1.17.0 まで）の、1ゲームごとの保存。無プレイ時間を0に戻す。`win`（`big`・`reg`）は全員に知らせる。解放済みは 409 `lost`、おかしな値は 422 |
+| `POST save` | — | 廃止。いつも 409 `lost` を返す（下の「古い版のゲーム」） |
 | `POST release` | `no`・`lease`・`n`・`landed` | プレイ終了。最後のゲームを確定して、台を空ける。`n` か `landed` が合わない時は、仮に確定した内容のまま空ける |
 
 - `closeIn` は、サーバーの時計で数えた閉店（メンテナンスの開始）までの残り秒数です。閉店中は 0、メンテナンスの時間が無い設定では `null` です。閉店のアナウンスは、端末の時計ではなくこの値を基準にします。
@@ -44,11 +44,10 @@ WonderDungeon では `api/slot/` の下に置かれ、すべてログイン（`X
 
 通信の取り決めの正本は、WonderDungeon の `docs/slot-server-design.md` です。確率・モード・天井・ストック・払い出しは SlotServer で決め、`php/SlotEngine.php` を正本とします。リール・演出・音・説明画面は WonderDungeon の担当です。
 
-- 新しい版は、`start` と `machine` に `v=2` を付けます。返事に設定・モード・ストックなどの中身は入らず、画面に出す様子 `after` と通し番号 `n` が入ります。
-- `v=2` で座った台は `spin` だけ、`v` 無しで座った台は `save` だけを受け付けます（逆は 422）。`v` 無しで座った台を `v=2` の `machine` で見ると、`n` は `null` です。
+- 返事に設定・モード・ストックなどの中身は入らず、画面に出す様子 `after` と通し番号 `n` が入ります。
 - `n` は、プレイ開始で0、1ゲームごとに1つ増えます。同じ `n` の送り直しには、抽選せずに同じ返事を返します。
 - `landed` は、前のゲームで実際に止まった役です。違う役で止まった時は、前のゲームを確定し直します。揃ったボーナスは、この時に全員へ知らせます。
-- `v=2` の `start` に、ゲームのセーブに残る累計 `player` を付けると、サーバーに累計が無い人の分だけ引き継ぎます。
+- `start` に、ゲームのセーブに残る累計 `player` を付けると、サーバーに累計が無い人の分だけ引き継ぎます。
 
 | 断り方 | 意味 |
 | --- | --- |
@@ -60,9 +59,16 @@ WonderDungeon では `api/slot/` の下に置かれ、すべてログイン（`X
 
 デバッグモードでは、`spin`・`start`・`machine` の返事に台の中身 `debug` が入り、`spin` の `boost`（DEBUGメニューで ON にした項目）が効きます。
 
+### 古い版のゲーム
+
+抽選を画面で行う古い版（0.1.17.0 まで）では遊べません。画面の計算結果を受け取ると、うその記録を送れるためです。
+
+- `start` に `v=2` が無ければ 422 で断り、台を占有しません。
+- `save` には、台が解放された時と同じ 409 `lost` を返します（メンテナンス中は 503）。開いたままの古い画面が、メダルを払い戻して席を立つようにするためです。遊ぶには、画面の読み込み直しが必要です。
+
 ### 券（`item`）
 
-通信の取り決めの正本は、WonderDungeon の `docs/slot-server-design.md` の10章です。券の枚数と代金は WonderDungeon の公開版サーバーが受け持ち、SlotServer は台への働きだけを行います。`v=2` で座った台だけで使えます。
+通信の取り決めの正本は、WonderDungeon の `docs/slot-server-design.md` の10章です。券の枚数と代金は WonderDungeon の公開版サーバーが受け持ち、SlotServer は台への働きだけを行います。
 
 | `item` | 働き |
 | --- | --- |
@@ -120,7 +126,7 @@ WonderDungeon では `api/slot/` の下に置かれ、すべてログイン（`X
 | `cause` | 当選のきっかけ：`direct` 表で直接、役の名前（`strong` など）、`after` ボーナス終了後の32ゲーム、`ceiling` 天井、`stock` 貯まった分、`item` 券 |
 | `mode` | 当選した時のモード（A〜I） |
 
-- `cause` と `mode` は、`save` を使う古い版では空欄です。列を加える前の記録では、`setting` から後ろがすべて空欄です。
+- `cause` と `mode` は、`save` を使う古い版で遊んだ分では空欄です。列を加える前の記録では、`setting` から後ろがすべて空欄です。
 - `spin` の台で、揃えた後に次のレバーを引かず、席も立たないまま40分で解放された分は残りません。
 - 列は、新しい版の `SlotServer.php` が最初に動いた時に、自動で加わります。
 - 1件は索引を含めて約80バイトです。100台を毎日15時間、休まず遊び続けた場合で、1日に約1.2MB、1年で約420MBです。
@@ -142,7 +148,6 @@ WonderDungeon では `api/slot/` の下に置かれ、すべてログイン（`X
 - 台ごとの内訳は `sits`（`no`・`start_at`・`end_at`・`levers`）で分かります。全体リセットで必ず席が空くので、`start_at` の日付で日別にも集計できます。
 - 席を立った時刻は、`machines.lease` が変わった時にトリガーで付けます。管理画面が DB を直接書き換えて台を空けた時も記録されます。
 - 記録は、新しい版の `SlotServer.php` が最初に動いた時に始まります。それより前の分はありません。
-- `save` を使う古い版のレバーの回数は、画面から届いたゲーム数で数えます。
 
 ## 定期処理（Cron）
 
