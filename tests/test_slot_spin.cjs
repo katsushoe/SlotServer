@@ -102,7 +102,7 @@ const error = (r, status, name, what) => assert.deepEqual([r.status, r.json.erro
     assert.equal((await cause({ mode: 'H', stay: 98 })).mode, 'H'); assert.deepEqual(await cause({ mode: 'D', stock: 1, bonus: { type: 'big', left: 1, pay: 5 } }), { by: 'stock', mode: 'D' });
   });
   // 券（item）
-  const uses = () => sql('SELECT user_id, key, item FROM item_uses').length, monitors = () => sql('SELECT user_id, flag, mode FROM monitors ORDER BY user_id');
+  const uses = () => sql('SELECT user_id, key, item FROM item_uses').length, monitors = () => sql('SELECT * FROM monitors ORDER BY user_id').concat(sql('SELECT * FROM set_items'));
   let serial = 0; const newKey = () => 'key' + String(++serial).padStart(8, '0');
   await open({}, async api => {
     const no = 40, normal = { mode: 'A', loop: null, flag: null, bonus: null, stock: 0, stockLoop: 0, quiet: false, free: 0, d: 0, hit: 0, since: 5, stay: 5, jiji: false, prev: null };
@@ -135,13 +135,29 @@ const error = (r, status, name, what) => assert.deepEqual([r.status, r.json.erro
     put(no, normal); await use('mcherry'); put(no, { mode: 'E', bonus: { type: 'reg', left: 2, pay: 0 } }); for (const left of [1, 0]) { assert.notEqual((await spin()).json.role, 'mcherry'); assert.equal(inside(no).cherry, 1, 'kept in a bonus ' + left); } assert.equal((await spin()).json.role, 'mcherry', 'the first game after the bonus');
     // 画面の開き直しでは消えず、古い版の画面には見せない
     put(no, normal); await use('mcherry'); const old = (await api(1, 'POST', 'start', { no })).json; assert(!('cherry' in old.machine.state)); s = (await api(1, 'POST', 'start', { no, v: 2 })).json; n = 0; assert.equal((await spin()).json.role, 'mcherry');
-    // 設定
-    put(no, normal); for (const [item, from, to] of [['set1', 1, 2], ['set1', 6, 6], ['set3', 1, 4], ['set3', 4, 6], ['high6', 2, 6]]) { setTo(from); const r = hidden(await use(item), item); assert.deepEqual(Object.keys(r), ['item', 'machine']); assert.equal(settingOf(no), to, item); }
-    for (const [item, want] of [['high4', [4, 5, 6]], ['high5', [5, 6]]]) { const got = new Set(); for (let i = 0; i < 60; i++) { await use(item); got.add(settingOf(no)); } assert.deepEqual([...got].sort(), want, item); }
+    // 設定を変える券：60分。値はいつも元の設定から決め、最後に使った券だけが効く。元の設定は変えず、返事には券の id だけを入れる
+    const up = () => sql('SELECT user_id, item, setting, until, total FROM set_items WHERE no = ?', no)[0], now = async () => (await use('look')).json.set, expire = () => sql('UPDATE set_items SET until = 1');
+    put(no, normal); for (const [item, from, to] of [['set1', 1, 2], ['set1', 6, 6], ['set3', 1, 4], ['set3', 4, 6], ['high6', 2, 6], ['set1', 2, 3], ['set1', 2, 3]]) {
+      setTo(from); const r = (await use(item)).json, { monitor, ...rest } = r.machine.after; assert.deepEqual(Object.keys(r), ['item', 'machine']); assert.deepEqual(secret(rest), []);
+      assert(monitor.set.left > 3595 && monitor.set.left <= 3600); assert.deepEqual(monitor, { set: { left: monitor.set.left, total: 3600, value: item } }); assert.equal(await now(), to, item); assert.equal(settingOf(no), from, 'the own setting stays');
+    }
+    for (const [item, want] of [['high4', [4, 5, 6]], ['high5', [5, 6]]]) { const got = new Set(); for (let i = 0; i < 60; i++) { await use(item); got.add(up()[2]); } assert.deepEqual([...got].sort(), want, item); }
+    // 残り時間は足さない。期限が切れると、元の設定に戻る
+    setTo(2); sql('UPDATE set_items SET until = until - 3000'); assert((await use('set3')).json.machine.after.monitor.set.left > 3595); assert.equal(await now(), 5);
+    const sp0 = (await spin()).json; assert.equal(sp0.after.monitor.set.value, 'set3'); assert.equal(inside(no).set, 5, 'the games use it');
+    expire(); const sp1 = (await spin()).json; assert(!('monitor' in sp1.after)); assert.equal(inside(no).set, 2, 'back to its own'); assert.equal(await now(), 2);
+    // wins には、当たったゲームの時に効いていた設定を残す（次のレバーまでに期限が切れても）
+    await use('high6'); for (let i = 0; ; i++) { assert(i < 200); put(no, { ...normal, mode: 'C', flag: 'reg' }); if ((await spin()).json.aim === 'reg') break; }
+    expire(); await spin({ landed: 'reg' }); assert.equal(logs().pop()[1], 6); sql('DELETE FROM wins');
+    // 効果は台に付く：次に座った人にも効くが、券は見せない。使った人が別の台へ移っても付いて行かず、戻ると続きが見える
+    put(no, normal); await use('set3'); const other = (await api(1, 'POST', 'start', { no: 43, v: 2 })).json; assert(!('monitor' in other.machine.after)); const g2 = (await api(2, 'POST', 'start', { no, v: 2 })).json; assert(!('monitor' in g2.machine.after));
+    assert.equal((await api(2, 'POST', 'item', { no, lease: g2.lease, n: 0, item: 'look', key: newKey() })).json.set, 5); assert(!('monitor' in (await api(2, 'POST', 'spin', { no, lease: g2.lease, n: 1, bet: 3 })).json.after)); await api(2, 'POST', 'release', { no, lease: g2.lease, n: 1 });
+    const old2 = (await api(1, 'POST', 'start', { no })).json; assert.equal(old2.machine.set, 5, 'the old game draws with it'); assert(!('set' in old2.machine.state));
+    s = (await api(1, 'POST', 'start', { no, v: 2 })).json; n = 0; assert.equal(s.machine.after.monitor.set.value, 'set3'); expire();
     setTo(3); const look = await use('look'); assert.equal(look.json.set, 3); assert.deepEqual(Object.keys(look.json), ['item', 'set', 'machine']);
     // モニター：使った人の返事にだけ、効いている方だけを入れる。使い足すと延びる
-    put(no, { ...normal, mode: 'C', flag: 'big', quiet: true }); const f = after(await use('flag30')); assert.deepEqual(Object.keys(f.monitor), ['flag']); assert(f.monitor.flag.value === 'big' && f.monitor.flag.left > 1795 && f.monitor.flag.left <= 1800 && !f.lamp);
-    const g = after(await use('flag60')).monitor; assert(g.flag.left > 5390 && g.flag.left <= 5400); put(no, normal); const h = after(await use('mode60')).monitor; assert(h.mode.value === 'A' && h.mode.left > 3590 && h.flag.value === null);
+    put(no, { ...normal, mode: 'C', flag: 'big', quiet: true }); const f = after(await use('flag30')); assert.deepEqual(Object.keys(f.monitor), ['flag']); assert(f.monitor.flag.value === 'big' && f.monitor.flag.total === 1800 && f.monitor.flag.left > 1795 && f.monitor.flag.left <= 1800 && !f.lamp);
+    const g = after(await use('flag60')).monitor; assert(g.flag.left > 5390 && g.flag.left <= 5400 && g.flag.total > 5390 && g.flag.total <= 5400); put(no, normal); const h = after(await use('mode60')).monitor; assert(h.mode.value === 'A' && h.mode.left > 3590 && h.flag.value === null);
     const see = async () => (await api(1, 'GET', `machine?no=${no}&since=0&lease=${s.lease}&v=2`)).json.machine.after; assert.deepEqual(Object.keys((await see()).monitor), ['flag', 'mode']);
     put(no, { ...normal, cherry: 1 }); const sp = (await spin()).json; assert.equal(sp.after.monitor.mode.value, inside(no).mode, 'after the game');
     for (let i = 0; ; i++) { assert(i < 200); put(no, { ...normal, mode: 'C', flag: 'big' }); const x = (await spin()).json; if (x.aim !== 'big') continue; assert(x.after.monitor.flag.value === 'big' && x.hit.after.monitor.flag.value === null && x.hit.after.monitor.mode.value === 'D'); break; }
@@ -161,7 +177,8 @@ const error = (r, status, name, what) => assert.deepEqual([r.status, r.json.erro
   const hourNow = Math.floor((Date.now() / 3600000 + 9) % 24), keyC = newKey(); let first;
   if (hourNow < 23) await open({ SLOT_MAINTENANCE: `${hourNow + 1}-${hourNow + 2}` }, async api => {
     const s = (await api(1, 'POST', 'start', { no: 50, v: 2 })).json, q = { no: 50, lease: s.lease, n: 0 };
-    first = await api(1, 'POST', 'item', { ...q, item: 'flag60', key: keyC }); const left = first.json.machine.after.monitor.flag.left; assert(left <= 3600 && Math.abs(left - s.closeIn) <= 3, 'until closing: ' + left);
+    first = await api(1, 'POST', 'item', { ...q, item: 'flag60', key: keyC }); const left = first.json.machine.after.monitor.flag.left; assert(left <= 3600 && Math.abs(left - s.closeIn) <= 3, 'until closing: ' + left); assert.equal(first.json.machine.after.monitor.flag.total, left);
+    const { set } = (await api(1, 'POST', 'item', { ...q, item: 'set1', key: newKey() })).json.machine.after.monitor; assert(Math.abs(set.left - s.closeIn) <= 5 && set.total === set.left, 'the setting until closing');
   });
   if (hourNow < 23) await open({ SLOT_MAINTENANCE: `${hourNow}-${hourNow + 1}` }, async api => {
     sql("UPDATE meta SET value = 1 WHERE key = 'reset_at'"); const q = { no: 50, lease: 'x', n: 0 }; error(await api(1, 'POST', 'item', { ...q, item: 'bonus', key: newKey() }), 503, 'maintenance');

@@ -11,13 +11,14 @@ final class SlotServer {
     public const IDLE = 2400;          // この秒数（40分）を超えてプレイしていない台は解放する（テストでは環境変数 SLOT_IDLE で変えられる）
     public const MAX_BODY = 256 * 1024; // 受け取る本文の上限（呼び出し側で確かめる）
     public const MAINTENANCE = '0-9';  // メンテナンスの時間（日本時間の何時から何時まで。テストでは環境変数 SLOT_MAINTENANCE で変えられ、'0-0' で無し）
+    private const SET_TIME = 3600;     // 設定を変える券が効く秒数
     private const NEWS = 600;          // 画面を開いた時にテロップへ流す、過去の大当たりの範囲（秒）
     private const WIN_GAP = 10;        // 同じユーザーの大当たりの知らせは、この秒数に1回まで（本物のボーナスは、必ずこれより長く間が空く）
     private const PACE = 4;            // 1ゲームの最短の秒数（平均）。先に送る分のために、1ゲームの余裕を持たせる（テストでは環境変数 SLOT_PACE で変えられる）
     // state に入る、spin で遊ぶ台だけの項目：n 最後の通し番号、last その返事、prev 仮に確定した前のゲーム、next 次のゲームの受付の基準の時刻（ほかは SlotEngine::MACHINE）。
     // n があるのが、v=2 で座った台。座り直すと、すべて消す
     private const SPIN = ['n' => 1, 'last' => 1, 'prev' => 1, 'next' => 1, 'quiet' => 1, 'free' => 1, 'heaven' => 1];
-    private const LOG = ['lit' => 1, 'win' => 1, 'cherry' => 1]; // state に入る、画面に返さない項目：lit 当選のきっかけ（SlotEngine）、win 最後の大当たりの、wins の番号、cherry 券で決まった中段チェリー（SlotEngine）
+    private const LOG = ['lit' => 1, 'win' => 1, 'cherry' => 1, 'set' => 1]; // state に入る、画面に返さない項目：lit 当選のきっかけ（SlotEngine）、win 最後の大当たりの、wins の番号、cherry 券で決まった中段チェリー（SlotEngine）、set 最後のゲームの時に効いていた設定
     // 使える券。枚数と代金は呼び出し側が受け持つ。取り決めは WonderDungeon の docs/slot-server-design.md の10章
     private const ITEMS = ['bonus', 'mcherry', 'set1', 'set3', 'high4', 'high5', 'high6', 'look', 'flag30', 'flag60', 'mode30', 'mode60'];
     private const FREE = 'user_id = NULL, user_name = NULL, lease = NULL, played_at = NULL';
@@ -51,7 +52,7 @@ SQL);
     // 表の作り替え。前からのデータベースにも、1回だけ行う（済んだ番号は user_version）
     private function migrate(): void {
         $version = fn(): int => (int)$this->row('PRAGMA user_version')['user_version'];
-        if ($version() >= 4) return;
+        if ($version() >= 5) return;
         $this->tx(function () use ($version): void {
             $v = $version(); // 同時に来た別の要求が済ませていれば、何もしない
             $now = "CAST(strftime('%s', 'now') AS INTEGER)"; $pace = self::PACE;
@@ -78,11 +79,15 @@ SQL);
                 $this->db->exec("CREATE VIEW play_times AS SELECT user_id, (SELECT name FROM sits AS s WHERE s.user_id = sits.user_id ORDER BY id DESC LIMIT 1) AS name, COUNT(*) AS sits, SUM($today) AS sits_today, SUM(levers) AS levers,
                     SUM(levers) * $pace AS play_seconds, SUM(MAX(0, COALESCE(end_at, $now) - start_at)) AS stay_seconds, MAX(start_at) AS last_start_at, MAX(end_at IS NULL) AS seated FROM sits GROUP BY user_id");
             }
-            if ($v < 4) { // 券：使った記録（同じ key の送り直しに、同じ返事を返す）と、ユーザーごとのモニターが終わる時刻
+            if ($v < 4) { // 券：使った記録（同じ key の送り直しに、同じ返事を返す）
                 $this->db->exec('CREATE TABLE IF NOT EXISTS item_uses(user_id INTEGER NOT NULL, key TEXT NOT NULL, item TEXT NOT NULL, no INTEGER NOT NULL, reply TEXT NOT NULL, created_at INTEGER NOT NULL, PRIMARY KEY(user_id, key)) WITHOUT ROWID');
-                $this->db->exec('CREATE TABLE IF NOT EXISTS monitors(user_id INTEGER PRIMARY KEY, flag INTEGER NOT NULL DEFAULT 0, mode INTEGER NOT NULL DEFAULT 0)');
             }
-            $this->db->exec('PRAGMA user_version = 4');
+            if ($v < 5) { // モニターの total（最後に使った時の残り秒数）と、台ごとの、設定を変える券（元の設定は machines.setting に残す）。4 の版は設置していないので、monitors は作り直す
+                $this->db->exec('DROP TABLE IF EXISTS monitors');
+                $this->db->exec('CREATE TABLE monitors(user_id INTEGER PRIMARY KEY, flag INTEGER NOT NULL DEFAULT 0, flag_total INTEGER NOT NULL DEFAULT 0, mode INTEGER NOT NULL DEFAULT 0, mode_total INTEGER NOT NULL DEFAULT 0)');
+                $this->db->exec('CREATE TABLE IF NOT EXISTS set_items(no INTEGER PRIMARY KEY, user_id INTEGER NOT NULL, item TEXT NOT NULL, setting INTEGER NOT NULL, until INTEGER NOT NULL, total INTEGER NOT NULL)');
+            }
+            $this->db->exec('PRAGMA user_version = 5');
         });
     }
     // レバーの回数を、いまの着席の記録に加える
@@ -119,7 +124,7 @@ SQL);
         return $this->tx(function () use ($due): bool {
             if (!$due()) return false; // 同時に来た別の要求が済ませていた
             for ($no = 1; $no <= self::MACHINES; $no++) $this->run("UPDATE machines SET setting = ?, mode = 'A', state = '{}', games = 0, big = 0, reg = 0, graph = '{}', log = '[]', " . self::FREE . ' WHERE no = ?', [random_int(1, 6), $no]);
-            $this->run('DELETE FROM monitors');
+            $this->run('DELETE FROM monitors'); $this->run('DELETE FROM set_items');
             $this->run('UPDATE meta SET value = ? WHERE key = ?', [time(), 'reset_at']);
             return true;
         });
@@ -175,7 +180,7 @@ SQL);
     // ---------- 返す内容 ----------
     // 台の様子。続きは、いま座っている本人（lease が合う）にだけ返す。$v2：新しい版のゲーム。設定・モードなどの中身を返さず、画面に出す様子（after）と通し番号（n。v=2 で座った台でなければ null）を返す
     private function view(int $no, string $lease, int $userId, bool $v2): array {
-        $m = $this->row('SELECT * FROM machines WHERE no = ?', [$no]);
+        $m = $this->current($this->row('SELECT * FROM machines WHERE no = ?', [$no]));
         $graph = json_decode($m['graph'], true) ?: [];
         $me = $m['lease'] !== null && (int)$m['user_id'] === $userId;
         $out = ['no' => $no, 'user' => $m['user_name'], 'me' => $me, 'mine' => $me && $lease !== '' && hash_equals($m['lease'], $lease),
@@ -183,7 +188,7 @@ SQL);
         if (!$out['mine']) return $out;
         $s = json_decode($m['state'], true) ?: [];
         if (!$v2) return $out + ['set' => (int)$m['setting'], 'state' => ['mode' => $m['mode']] + array_diff_key($s, self::SPIN + self::LOG) + ['stockLoop' => 0]];
-        $e = self::engine($m, $s); $e->monitor = $this->monitor($userId);
+        $e = self::engine($m, $s); $e->monitor = $this->monitor($userId, $m);
         return $out + ['n' => $s['n'] ?? null, 'after' => $e->after()] + ($this->debug ? ['debug' => $e->debug()] : []);
     }
     // 台の行から、抽選を行う SlotEngine を作る
@@ -214,13 +219,22 @@ SQL);
     }
     // 前のゲームを確定した結果（$r）から、大当たりとボーナスの終わりを記録する。最後の大当たりの番号を返す
     private function record(array $r, SlotEngine $e, array $m, ?int $win, int $id): ?int {
+        $m['setting'] = json_decode($m['state'], true)['set'] ?? $m['setting']; // 前のゲームの後に、設定を変える券の期限が切れていても、その時の設定を残す
         if ($r['end']) $this->ended($win, $r['end']['pay']);
         return $r['start'] ? $this->news($m, $id, $m['user_name'], $r['start'], $e->m['stat']['log'][0]['g'], $e->m['lit']) : $win;
     }
-    // 効いているモニターの残り秒数（flag・mode）
-    private function monitor(int $userId): array {
-        $now = time();
-        return array_filter(array_map(fn($until) => (int)$until - $now, $this->row('SELECT flag, mode FROM monitors WHERE user_id = ?', [$userId]) ?? []), fn($left) => $left > 0);
+    // 台の行の setting を、いま効いている設定にする。設定を変える券が効いていれば、その値と、券の行（up）を入れる。元の設定は base に残す
+    private function current(array $m): array {
+        $up = $this->row('SELECT * FROM set_items WHERE no = ? AND until > ?', [$m['no'], time()]);
+        return ['setting' => $up ? $up['setting'] : $m['setting'], 'base' => (int)$m['setting'], 'up' => $up] + $m;
+    }
+    // その人に見せる、効いているモニター（flag・mode）と、その人がこの台（$m：current の行）に使った、設定を変える券（set。設定の値は入れない）。left 残り秒数、total 最後に使った時の残り秒数
+    private function monitor(int $userId, array $m): array {
+        $now = time(); $out = []; $r = $this->row('SELECT * FROM monitors WHERE user_id = ?', [$userId]);
+        foreach (['flag', 'mode'] as $k) if ($r && $r[$k] > $now) $out[$k] = ['left' => $r[$k] - $now, 'total' => (int)$r[$k . '_total']];
+        $up = $m['up'];
+        if ($up && (int)$up['user_id'] === $userId && $up['until'] > $now) $out['set'] = ['left' => $up['until'] - $now, 'total' => (int)$up['total'], 'value' => $up['item']];
+        return $out;
     }
     private function player(int $userId): ?array {
         $p = $this->row('SELECT stat FROM players WHERE user_id = ?', [$userId]);
@@ -268,7 +282,7 @@ SQL);
         $this->releaseIdle(); // Cron が止まっていても、40分を過ぎた台には座れるようにする
         $lease = bin2hex(random_bytes(16));
         $ok = $this->tx(function () use ($no, $id, $name, $lease, $v2, $old): bool {
-            $m = $this->row('SELECT * FROM machines WHERE no = ?', [$no]);
+            $m = $this->current($this->row('SELECT * FROM machines WHERE no = ?', [$no]));
             if ($m['lease'] !== null && (int)$m['user_id'] !== $id) return false;
             $this->run('UPDATE machines SET ' . self::FREE . ' WHERE user_id = ? AND no <> ?', [$id, $no]); // 座れるのは1人1台
             $this->run('UPDATE machines SET user_id = ?, user_name = ?, lease = ?, played_at = ? WHERE no = ?', [$id, $name, $lease, time(), $no]);
@@ -283,7 +297,10 @@ SQL);
         return $ok ? [200, ($v2 ? ['n' => 0] : []) + ['lease' => $lease, 'closeIn' => self::closeIn(), 'machine' => $view, 'player' => $this->player($id)]] : [409, ['error' => 'busy', 'machine' => $view]];
     }
     // 座っている本人の台。解放されたか、別の画面で座り直していれば null
-    private function seat(int $no, string $lease, int $id): ?array { return $this->row('SELECT * FROM machines WHERE no = ? AND user_id = ? AND lease = ?', [$no, $id, $lease]); }
+    private function seat(int $no, string $lease, int $id): ?array {
+        $m = $this->row('SELECT * FROM machines WHERE no = ? AND user_id = ? AND lease = ?', [$no, $id, $lease]);
+        return $m ? $this->current($m) : null;
+    }
     // 1ゲーム：前のゲームを、実際に止まった役（landed）で確定し、今のゲームの結果をすべて決めて保存する。
     // 同じ通し番号（n）の送り直しには、抽選せずに同じ返事を返す。名前は、座った時のものを使う
     private function spin(int $no, string $lease, int $id, array $b): array {
@@ -302,11 +319,11 @@ SQL);
             // 平均で PACE 秒に1回まで。早く届いた分は、1ゲームだけ先に受け付ける
             $now = microtime(true); $pace = getenv('SLOT_PACE'); $pace = $pace !== false && $pace !== '' ? (float)$pace : self::PACE; $next = $s['next'] ?? 0;
             if ($now < $next - $pace) return [429, ['error' => 'fast', 'wait' => (int)ceil(($next - $pace - $now) * 1000)]];
-            $win = $this->record($r, $e, $m, $s['win'] ?? null, $id); $e->monitor = $this->monitor($id);
+            $win = $this->record($r, $e, $m, $s['win'] ?? null, $id); $e->monitor = $this->monitor($id, $m);
             $out = ['n' => $n] + $e->spin($e->fixedBet() ? 3 : $b['bet'], intdiv(time() + 32400, 86400), $boost);
             if (!$this->debug) unset($out['debug']);
             if ($out['after']['end']) $this->ended($win, $out['after']['end']['pay']);
-            $this->store($no, $e, ['n' => $n, 'last' => $out, 'prev' => $e->prev, 'next' => max($now, $next) + $pace, 'win' => $win]);
+            $this->store($no, $e, ['n' => $n, 'last' => $out, 'prev' => $e->prev, 'next' => max($now, $next) + $pace, 'win' => $win, 'set' => (int)$m['setting']]);
             $this->run('UPDATE machines SET played_at = ? WHERE no = ?', [time(), $no]);
             $this->levers($no, 1);
             $this->savePlayer($id, $m['user_name'], $e->m['player']);
@@ -335,16 +352,17 @@ SQL);
             } else $extra['win'] = $s['win'] ?? null;
             $e->item($item);
             $this->store($no, $e, $extra);
-            $set = $old = (int)$m['setting']; $kind = rtrim($item, '0..9'); $value = (int)substr($item, strlen($kind));
-            if ($kind === 'set') $set = min(6, $set + $value);
-            if ($kind === 'high') $set = random_int($value, 6);
-            if ($set !== $old) $this->run('UPDATE machines SET setting = ? WHERE no = ?', [$set, $no]);
-            if ($kind === 'flag' || $kind === 'mode') { // 効いている間なら、残り時間に足す。閉店で終わる
-                $until = time() + ($this->monitor($id)[$kind] ?? 0) + $value * 60; $close = self::closeIn();
-                if ($close !== null) $until = min($until, time() + $close);
-                $this->run("INSERT INTO monitors(user_id, $kind) VALUES(?, ?) ON CONFLICT(user_id) DO UPDATE SET $kind = excluded.$kind", [$id, $until]);
+            $kind = rtrim($item, '0..9'); $value = (int)substr($item, strlen($kind));
+            $left = fn(int $sec): int => min($sec, self::closeIn() ?? $sec); // 閉店で終わる
+            if ($kind === 'set' || $kind === 'high') { // 重ねず、最後の券だけが効く。値は、いつも元の設定から決める
+                $total = $left(self::SET_TIME);
+                $this->run('REPLACE INTO set_items(no, user_id, item, setting, until, total) VALUES(?, ?, ?, ?, ?, ?)', [$no, $id, $item, $kind === 'set' ? min(6, $m['base'] + $value) : random_int($value, 6), time() + $total, $total]);
             }
-            $out = ['item' => $item] + ($item === 'look' ? ['set' => $set] : []) + ['machine' => $this->view($no, $lease, $id, true)];
+            if ($kind === 'flag' || $kind === 'mode') { // 効いている間なら、残り時間に足す
+                $total = $left(($this->monitor($id, $m)[$kind]['left'] ?? 0) + $value * 60);
+                $this->run("INSERT INTO monitors(user_id, $kind, {$kind}_total) VALUES(?, ?, ?) ON CONFLICT(user_id) DO UPDATE SET $kind = excluded.$kind, {$kind}_total = excluded.{$kind}_total", [$id, time() + $total, $total]);
+            }
+            $out = ['item' => $item] + ($item === 'look' ? ['set' => (int)$m['setting']] : []) + ['machine' => $this->view($no, $lease, $id, true)];
             $this->run('INSERT INTO item_uses(user_id, key, item, no, reply, created_at) VALUES(?, ?, ?, ?, ?, ?)', [$id, $key, $item, $no, json_encode($out, JSON_THROW_ON_ERROR), time()]);
             return [200, $out];
         });

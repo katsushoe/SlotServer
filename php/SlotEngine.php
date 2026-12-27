@@ -75,7 +75,7 @@ final class SlotEngine {
 
     public array $m;            // 台
     public ?array $prev = null; // 仮に確定した前のゲーム：before そのゲームの前の台、g 引いた内容
-    public array $monitor = []; // 効いているモニターの残り秒数（flag・mode）。after に、その中身を入れる
+    public array $monitor = []; // after の monitor に入れるもの：flag・mode（中身の value は、ここで付ける）と set（設定を変える券。value は券の id）
     private int $set;
     private $rand;
     private array $boost = [];
@@ -140,7 +140,7 @@ final class SlotEngine {
     // 3つ止まった後の様子。設定・モード・ストックと、まだ告知していない当選は入れない（モニターが効いている人には、その分だけを monitor に入れる）
     public function after(?array $end = null): array {
         $m = $this->m; $monitor = [];
-        foreach ($this->monitor as $k => $left) $monitor[$k] = ['left' => $left, 'value' => $m[$k]];
+        foreach ($this->monitor as $k => $v) $monitor[$k] = $v + ['value' => $m[$k] ?? null];
         return ['lamp' => $m['flag'] !== null && !$m['quiet'], 'jiji' => $m['jiji'], 'heaven' => $m['heaven'], 'bonus' => $m['bonus'], 'free' => $m['free'], 'end' => $end, 'stat' => $m['stat']] + ($monitor ? ['monitor' => $monitor] : []);
     }
     // デバッグパネル用の、台の中身
