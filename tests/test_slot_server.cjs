@@ -7,6 +7,8 @@ const freePort = () => new Promise(r => { const s = net.createServer().listen(0,
 const delay = ms => new Promise(r => setTimeout(r, ms));
 // データベースを直接読み書きする（Python の sqlite3 を使う）
 const sql = (db, q, ...args) => JSON.parse(execFileSync('python', ['-c', 'import sqlite3,sys,json\nc=sqlite3.connect(sys.argv[1],timeout=10)\nr=c.execute(sys.argv[2],json.loads(sys.argv[3])).fetchall()\nc.commit()\nprint(json.dumps(r))', db, q, JSON.stringify(args)]).toString());
+// 設定1〜6の台数。どの台になるかだけが、引くたびに変わる
+const SPREAD = [30, 20, 15, 15, 10, 10], spread = sets => [1, 2, 3, 4, 5, 6].map(s => sets.filter(x => x === s).length);
 const stat = o => ({ games: 12, big: 1, reg: 0, diff: -30, days: [{ d: 20810, start: 0, n: 3, step: 1, pts: [-3, 2, -30] }], log: [{ d: 20810, g: 99, t: 'big' }], ...o });
 
 async function check(name, start, release) {
@@ -25,7 +27,7 @@ async function check(name, start, release) {
     assert.equal((await api(1, 'GET', 'hall')).json.closeIn, null, 'no closing time');
     assert.equal(hall.length, 100); assert.deepEqual(hall[99], { no: 100, games: 0, big: 0, reg: 0, user: null, me: false });
     const sets = sql(db, 'SELECT setting FROM machines ORDER BY no').map(r => r[0]);
-    assert(sets.every(s => s >= 1 && s <= 6) && new Set(sets).size > 1, 'settings 1-6');
+    assert.deepEqual(spread(sets), SPREAD, 'the number of machines of each setting'); assert.notDeepEqual(sets, [...sets].sort(), 'settings are shuffled');
     // 座っていない人には、台の数字だけを見せる
     const look = (await api(2, 'GET', 'machine?no=10&since=-1&lease=')).json;
     assert(look.machine.user === null && !look.machine.mine && !('after' in look.machine) && !('n' in look.machine) && look.player === null && look.last === 0, 'public view: ' + JSON.stringify(look));
@@ -158,7 +160,7 @@ async function maintenance(name, db, start, release, sets) {
   await open(`${hour}-${hour + 1}`, async (api, env) => {
     // 時間に入って最初の要求か Cron で、1日1回だけリセットする
     lastReset(3700); release(env);
-    assert(clean(), 'the cron job resets every machine'); assert.notDeepEqual(rows('machines').map(m => m[1]), sets, 'settings are drawn again'); assert(rows('machines').every(m => m[1] >= 1 && m[1] <= 6));
+    assert(clean(), 'the cron job resets every machine'); const drawn = rows('machines').map(m => m[1]); assert.notDeepEqual(drawn, sets, 'settings are drawn again'); assert.deepEqual(spread(drawn), SPREAD); assert.notDeepEqual(drawn, [...drawn].sort());
     assert.deepEqual([rows('players'), rows('wins')], keep, 'totals and wins of the players stay');
     const after = rows('machines'); release(env); assert.deepEqual(rows('machines'), after, 'only once a day');
     // その間は座れず、保存もできない。様子は見られる

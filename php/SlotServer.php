@@ -8,6 +8,7 @@ require_once __DIR__ . '/SlotEngine.php';
 
 final class SlotServer {
     public const MACHINES = 100;       // 台の数（001〜100）
+    private const SETTINGS = [1 => 30, 2 => 20, 3 => 15, 4 => 15, 5 => 10, 6 => 10]; // 設定ごとの台の数。合計は MACHINES と同じにする
     public const IDLE = 2400;          // この秒数（40分）を超えてプレイしていない台は解放する（テストでは環境変数 SLOT_IDLE で変えられる）
     public const MAX_BODY = 256 * 1024; // 受け取る本文の上限（呼び出し側で確かめる）
     public const MAINTENANCE = '3-6';  // メンテナンスの時間。営業は6時から翌日の3時まで（日本時間の何時から何時まで。テストでは環境変数 SLOT_MAINTENANCE で変えられ、'0-0' で無し）
@@ -44,7 +45,7 @@ SQL);
         $this->migrate();
         if ((int)$this->row('SELECT COUNT(*) AS n FROM machines')['n'] < self::MACHINES) {
             $this->tx(function (): void { // 設定（1〜6）は、台を初めて作る時に決める
-                for ($no = 1; $no <= self::MACHINES; $no++) $this->run('INSERT OR IGNORE INTO machines(no, setting) VALUES(?, ?)', [$no, random_int(1, 6)]);
+                foreach (self::drawSettings() as $i => $setting) $this->run('INSERT OR IGNORE INTO machines(no, setting) VALUES(?, ?)', [$i + 1, $setting]);
                 $this->run('INSERT OR IGNORE INTO meta(key, value) VALUES(?, ?)', ['reset_at', time()]);
             });
         }
@@ -128,6 +129,13 @@ SQL);
         [$closed, $start] = self::maintenance();
         return $closed ? 0 : ($start ? max(1, $start + 86400 - time()) : null);
     }
+    // 全台の設定を引く：SETTINGS の台数ちょうどになるように並べ、どの台がどの設定かだけを混ぜる
+    private static function drawSettings(): array {
+        $list = [];
+        foreach (self::SETTINGS as $setting => $count) array_push($list, ...array_fill(0, $count, $setting));
+        for ($i = count($list) - 1; $i > 0; $i--) { $j = random_int(0, $i); [$list[$i], $list[$j]] = [$list[$j], $list[$i]]; }
+        return $list;
+    }
     // 全体リセット：メンテナンスの時間に入ったら1日1回、全部の台を空けて、設定を引き直し、モードなどの内部の状態・回数・グラフ・当選履歴を消す。
     // ユーザーごとの累計（players）と大当たりの記録（wins）は残す。Cron が止まっていた時は、次に呼ばれた時に行う。行ったら true
     public function resetIfDue(): bool {
@@ -136,7 +144,7 @@ SQL);
         if (!$due()) return false;
         return $this->tx(function () use ($due): bool {
             if (!$due()) return false; // 同時に来た別の要求が済ませていた
-            for ($no = 1; $no <= self::MACHINES; $no++) $this->run("UPDATE machines SET setting = ?, mode = 'A', state = '{}', games = 0, big = 0, reg = 0, graph = '{}', log = '[]', " . self::FREE . ' WHERE no = ?', [random_int(1, 6), $no]);
+            foreach (self::drawSettings() as $i => $setting) $this->run("UPDATE machines SET setting = ?, mode = 'A', state = '{}', games = 0, big = 0, reg = 0, graph = '{}', log = '[]', " . self::FREE . ' WHERE no = ?', [$setting, $i + 1]);
             $this->run('DELETE FROM monitors'); $this->run('DELETE FROM set_items');
             $this->run('UPDATE meta SET value = ? WHERE key = ?', [time(), 'reset_at']);
             return true;
