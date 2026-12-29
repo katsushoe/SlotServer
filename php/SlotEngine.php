@@ -24,15 +24,15 @@ final class SlotEngine {
         'bonusStrong' => 1 / 30, // ボーナス中のベルのうち、強ベルの割合
         'bonusTarget' => ['reg' => 80, 'big' => 180], 'bonusHelp' => 0.1, 'bonusBellMin' => 0.05, 'bonusBellMax' => 0.9, // 小役お助けカウンター
         'big' => [null, 0.476, 0.476, 0.482, 0.479, 0.485, 0.496], // 表のセブン・BAR 以外から当たった時に BIG になる割合
-        'odds' => [null, ['big' => 122, 'reg' => 113], ['big' => 116, 'reg' => 107], ['big' => 108, 'reg' => 102], ['big' => 104, 'reg' => 97], ['big' => 96, 'reg' => 91], ['big' => 88, 'reg' => 87]], // 説明画面用（分母）
-        'payback' => [null, 127, 130.7, 134.8, 138.4, 143.8, 150], // 機械割（%）。説明画面用
+        'odds' => [null, ['big' => 122, 'reg' => 113], ['big' => 116, 'reg' => 107], ['big' => 108, 'reg' => 103], ['big' => 104, 'reg' => 97], ['big' => 96, 'reg' => 92], ['big' => 89, 'reg' => 88]], // 説明画面用（分母）
+        'payback' => [null, 127.1, 130.7, 134.7, 138.2, 143.4, 149.4], // 機械割（%）。説明画面用
         'rise' => [ // モードが1つ上がる確率（行き先ごと）
             'B' => ['scherry' => 0.01, 'bell' => 0.02, 'sreplay' => 0.05, 'melon' => 0.03, 'rare' => 0.06, 'tcherry' => 0.12, 'sbell' => 0.18, 'smelon' => 0.35, 'strong' => 0.7, 'miss' => 0.01],
             'H' => ['scherry' => 0.0005, 'bell' => 0.001, 'sreplay' => 0.002, 'melon' => 0.002, 'rare' => 0.003, 'tcherry' => 0.006, 'sbell' => 0.0075, 'smelon' => 0.015, 'strong' => 0.03, 'miss' => 0.0005],
             'I' => ['scherry' => 0.0005, 'bell' => 0.001, 'sreplay' => 0.002, 'melon' => 0.002, 'rare' => 0.003, 'tcherry' => 0.006, 'sbell' => 0.0075, 'smelon' => 0.015, 'strong' => 0.03, 'miss' => 0.0005]],
-        'fall' => ['miss' => 0.15, 'replay' => 0.25, 'scherry' => 0.05, 'bell' => 0.05], // B から A へ落ちる確率
+        'fall' => ['miss' => 0.12, 'replay' => 0.2, 'scherry' => 0.04, 'bell' => 0.04], // B から A へ落ちる確率
         'continue' => ['H' => [null, 0.5, 0.54, 0.58, 0.62, 0.66, 0.7], 'I' => [null, 0.87, 0.88, 0.89, 0.9, 0.91, 0.92]], // 天国・超天国のフラグが、当たるたびに残る確率（設定ごと）
-        'high' => [null, 109, 118, 127, 136, 145, 153], 'highCherry' => 21845, // モードB の、セブン・BAR それぞれと単チェリーの個数
+        'high' => [null, 240, 260, 279, 299, 319, 337], 'highCherry' => 21845, // モードB の、セブン・BAR それぞれと単チェリーの個数
         'stock' => ['miss' => 0.0005, 'scherry' => 0.03, 'rare' => 0.05, 'tcherry' => 0.04, 'melon' => 0.2, 'sbell' => 0.1, 'strong' => 0.2], // ボーナス中に、ボーナスが1つ貯まる確率
         'chance' => 0.4, // ストックに当たったゲームが、チャンス（JIJI 狙い）になる確率
         'fake' => ['miss' => 0.0003, 'scherry' => 0.02, 'rare' => 0.02, 'tcherry' => 0.02, 'melon' => 0.09, 'sbell' => 0.05, 'strong' => 0.08],
@@ -50,7 +50,7 @@ final class SlotEngine {
         'after' => ['F' => 0.1, 'H' => 0.03, 'I' => 0.01], // ボーナスが終わった時の行き先（残りは G）
         'afterGames' => 32, 'afterHigh' => [null, 0.05, 0.07, 0.09, 0.12, 0.16, 0.2], // F・G のゲーム数と、G の終わりに B へ移る確率（設定ごと）
         'through' => [0.02, 0.03, 0.05, 0.08, 0.13, 0.25, 1], 'throughSuper' => 0.1, // スルー回数ごとの、天国・超天国へ移る確率と、そのうち超天国の割合
-        'stockLoop' => [60 => 0.04, 70 => 0.02, 80 => 0.01], 'cherryLoop' => [80 => 0.3], 'ceilingLoop' => [80 => 0.5], // ループストックが手に入る確率（当選時・中段チェリー・天井）
+        'stockLoop' => [60 => 0, 70 => 0, 80 => 0], 'cherryLoop' => [80 => 0.3], 'ceilingLoop' => [60 => 0.3, 70 => 0.3, 80 => 0.3], // ループストックが手に入る確率（当選時・中段チェリー・A と B の天井）。当選時の獲得は廃止したので 0。説明画面が使うので、項目は残す
         'cherryStock' => [3 => 0.8, 4 => 0.11, 5 => 0.05, 6 => 0.03, 7 => 0.01], // 中段チェリーで貯まる個数
         'cue' => ['rare', 'strong', 'melon', 'smelon'], 'cueMiss' => 0.05, // 特殊なスタート音
         'tell' => [null, null, 0, 1, 2, 3], // 告知の時機
@@ -286,7 +286,7 @@ final class SlotEngine {
             // ループストックを持っていれば、その抽選だけをして、天国・超天国のフラグは残す。フラグが消えても jiji は揃うまで残す（告知より先に気づかれないように）
             if (!$s['stockLoop'] && $s['loop'] !== null && $this->r() >= $c['continue'][$s['loop']][$this->set]) $s['loop'] = null;
             $this->loopStock($s);
-            if ($top) $s['stockLoop'] = $this->pick($c['ceilingLoop']) ?? $s['stockLoop']; // 天井の恩恵
+            if ($top) $s['stockLoop'] = max($s['stockLoop'], $this->pick($c['ceilingLoop']) ?? 0); // 天井の恩恵。持っているものより低い継続率には変えない
             return true;
         }
         foreach ([80, 70, 60] as $rate) if (!$s['stockLoop'] && in_array('loop' . $rate, $this->boost, true) && $this->r() < $c['boost']) $s['stockLoop'] = $rate;

@@ -115,7 +115,7 @@ impl<'a, R: Rand> Sim<'a, R> {
             self.light(ty, by);
             if self.stock_loop == 0 && self.held != NONE && self.r() >= t.cont[self.held] { self.held = NONE; }
             self.loop_stock();
-            if top { if let Some(k) = self.pick(&t.ceiling_loop) { self.stock_loop = k; } }
+            if top { self.stock_loop = self.stock_loop.max(self.pick(&t.ceiling_loop).unwrap_or(0)); }
             return true;
         }
         if ended {
