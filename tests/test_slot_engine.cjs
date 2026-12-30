@@ -23,4 +23,10 @@ const near = (got, want) => got.forEach((n, i) => assert(Math.abs(n / 10000 - wa
 for (const mode of ['A', 'B']) near(loops({ mode, since: 998 }), [0.1, 0.3, 0.3, 0.3]);
 near(loops({ mode: 'A', since: 998, stockLoop: 80 }), [0.02, 0.06, 0.06, 0.86]);
 near(loops({ mode: 'H', loop: 'H', stay: 98 }), [1, 0, 0, 0]);
+// ボーナス中も賭ける：払い出しの合計は賭けた枚数に比例し、賭けた分を引くと、3枚掛けで BIG 180枚・REG 80枚くらい増える。賭けない台（v=2）では、賭けずに BIG 180枚・REG 80枚くらい
+const bonus = `require $argv[1]; $seed = 9; $rand = function () use (&$seed) { $seed = $seed * 48271 % 2147483647; return $seed / 2147483647; }; $out = [];
+  foreach (['big' => 50, 'reg' => 20] as $type => $games) foreach ([1, 2, 3, 0] as $bet) { $pay = $diff = 0; for ($i = 0; $i < 1500; $i++) { $e = new SlotEngine(1, ['mode' => $type === 'big' ? 'D' : 'E', 'bonus' => ['type' => $type, 'left' => $games, 'pay' => 0], 'full' => 0], null, $rand); $e->bonusBet = $bet > 0;
+    for ($n = 0; $n < $games; $n++) { $r = $e->spin($bet ?: 3, 0); $pay += $r['pay']; } if ($r['after']['end'] === null) exit(1); $diff += $r['after']['stat']['diff']; } $out[] = [$pay / 1500, $diff / 1500]; } echo json_encode($out);`;
+const b = spawnSync('php', ['-r', bonus, '--', path.join(__dirname, '../php/SlotEngine.php')]); assert.equal(b.status, 0, String(b.stderr) + b.stdout);
+JSON.parse(b.stdout).forEach(([pay, diff], i) => { const [games, full, free] = i < 4 ? [50, 330, 180] : [20, 140, 80], bet = [1, 2, 3, 0][i % 4], want = bet ? full * bet / 3 : free; assert(Math.abs(pay / want - 1) < 0.07 && Math.abs(diff - (pay - games * bet)) < 0.01, `bonus ${i}: ${pay} / ${want}, ${diff}`); });
 console.log('PASS engine', out.games, 'games');

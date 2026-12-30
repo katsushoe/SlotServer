@@ -4,7 +4,7 @@
 // 計算は tools/measure.rs（php/SlotEngine.php の写し）で行う。毎回、始めに同じ乱数で SlotEngine.php と結果が一致することを確かめ、違えば止まる
 // 数え方：3枚掛けで、役を取りこぼさない。じじいマークが光った後の純ハズレで、ボーナスを1回目に揃える。
 //   確率：まだ当たっていない通常のゲームの数 ÷ 当選の数（ボーナス中と、当たってから揃えるまでのゲームは数えない。貯まった分の当選は数える）
-//   機械割：戻ったコイン ÷ 使ったコイン。リプレイは3枚使って3枚戻る。ボーナス中は使わない
+//   機械割：戻ったコイン ÷ 使ったコイン。リプレイは3枚使って3枚戻る。ボーナス中も3枚使う（v=3 の台）
 declare(strict_types=1);
 require __DIR__ . '/../php/SlotEngine.php';
 const CAUSES = ['direct', 'after', 'ceiling', 'stock']; // 小役以外の、当選のきっかけ
@@ -21,7 +21,7 @@ function engine(int $set, int $games, int $seed): array {
         $bonus = $e->m['bonus'] !== null; $flag = $e->m['flag'] !== null; $lit = $flag && !$e->m['quiet'];
         $r = $e->spin(3, 0);
         $out += $r['pay'];
-        if (!$bonus) { $in += 3; if ($r['role'] === 'replay' || $r['role'] === 'sreplay') $out += 3; if (!$flag) $wait++; }
+        $in += 3; if (!$bonus) { if ($r['role'] === 'replay' || $r['role'] === 'sreplay') $out += 3; if (!$flag) $wait++; }
         if (!$flag && $e->m['flag'] !== null) {
             $wins[$e->m['flag']]++; ['by' => $c, 'mode' => $mode] = $e->m['lit']; $by[$c] = ($by[$c] ?? 0) + 1;
             if (!in_array($c, CAUSES, true)) $modes[$mode] = ($modes[$mode] ?? 0) + 1;

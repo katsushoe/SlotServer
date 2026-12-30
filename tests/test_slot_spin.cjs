@@ -12,7 +12,7 @@ const logs = () => sql('SELECT type, setting, pay, ended_at IS NOT NULL, cause, 
 const ITEMS = ['bonus', 'mcherry', 'set1', 'set3', 'high4', 'high5', 'high6', 'look', 'flag30', 'flag60', 'mode30', 'mode60', 'stock30', 'stock60'];
 const wins = () => sql('SELECT no, user_id, name, type, games FROM wins ORDER BY id');
 // 返事のどこにも、台の中身の項目が無いこと
-const SECRET = ['set', 'setting', 'mode', 'state', 'stock', 'stockLoop', 'loop', 'quiet', 'since', 'stay', 'through', 'debug', 'prev', 'next', 'lit', 'win', 'cause'];
+const SECRET = ['set', 'setting', 'mode', 'state', 'stock', 'stockLoop', 'loop', 'quiet', 'since', 'stay', 'through', 'debug', 'prev', 'next', 'lit', 'win', 'cause', 'full'];
 const secret = v => v && typeof v === 'object' ? Object.entries(v).flatMap(([k, x]) => [...(SECRET.includes(k) ? [k] : []), ...secret(x)]) : [];
 const hidden = (r, what) => { assert.equal(r.status, 200, what + ': ' + JSON.stringify(r.json)); assert.deepEqual(secret(r.json), [], what + ' hides the inside'); return r.json; };
 
@@ -30,7 +30,9 @@ const error = (r, status, name, what) => assert.deepEqual([r.status, r.json.erro
     const sit = async (user, no, o) => (await api(user, 'POST', 'start', { no, v: 2, ...o })).json;
     const look = (user, no, lease) => api(user, 'GET', `machine?no=${no}&since=0&lease=${lease}&v=2`);
     // 確率表
-    const { items, ...rules } = (await api(1, 'GET', 'rules')).json; assert.deepEqual(items, ITEMS); assert.deepEqual(rules, JSON.parse(fs.readFileSync(path.join(__dirname, 'slot_rules.json'), 'utf8')));
+    const { items, ...rules } = (await api(1, 'GET', 'rules?v=3')).json; assert.deepEqual(items, ITEMS); assert.deepEqual(rules, JSON.parse(fs.readFileSync(path.join(__dirname, 'slot_rules.json'), 'utf8')));
+    // v=3 が無ければ、ボーナス中に賭けない台の値。項目の順番と、ほかの値は同じ
+    for (const q of ['', '?v=2']) { const old = (await api(1, 'GET', 'rules' + q)).json; assert.deepEqual([old.bonusPay, old.bonusTarget, old.payback[1]], [{ bell: 8, sbell: 12, melon: 12, smelon: 12 }, { reg: 80, big: 180 }, 125.3]); assert.deepEqual(old, { ...rules, items, bonusPay: old.bonusPay, bonusTarget: old.bonusTarget, payback: old.payback }); assert.deepEqual(Object.keys(old), [...Object.keys(rules), 'items']); }
     // 座る：中身を返さず、続きの様子を返す。古い累計は、サーバーに無い人の分だけ引き継ぐ
     const total = { games: 500, big: 3, reg: 2, diff: -40, days: [] };
     error(await api(1, 'POST', 'start', { no: 10, v: 2, player: { games: -1 } }), 422, 'invalid', 'bad old total');

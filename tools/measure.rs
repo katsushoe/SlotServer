@@ -141,14 +141,14 @@ impl<'a, R: Rand> Sim<'a, R> {
             let stock = self.r() < t.stock[role]; let fake = !stock && match t.fake[role] { Some(p) => self.r() < p, None => false };
             if fake || stock && self.r() < t.chance { role = MISS; } else if matches!(role, BELL | SBELL | MELON | SMELON) { self.r(); }
             let p = t.bonus_pay[role]; if stock { self.stock += 1; }
-            if left > 1 { self.bonus = Some((ty, left - 1, pay + p)); return (0, p); }
+            if left > 1 { self.bonus = Some((ty, left - 1, pay + p)); return (3, p); }
             self.bonus = None;
             if self.stock > 0 { self.stock -= 1; self.light(None, By::Stock); self.loop_stock(); } else {
                 let held = self.held; let to = self.pick(&t.to).unwrap_or(6);
                 self.hit = 0; self.enter(if held != NONE && to != 5 { 6 } else { to }); if held != NONE { self.held = held; }
                 self.since = 0; self.stay = 0; self.d = if self.mode == 5 || self.mode == 6 { t.after_games } else { 0 }; self.hit = if self.mode == 5 { self.rint(1, t.after_games) } else { 0 };
             }
-            return (0, p);
+            return (3, p);
         }
         let flag = self.flag; let quiet = self.quiet;
         let tb = if flag.is_some() { &t.lit } else if self.mode == 1 { &t.high } else if (self.mode == 5 || self.mode == 6) && self.held == NONE { &t.after } else { &t.normal };

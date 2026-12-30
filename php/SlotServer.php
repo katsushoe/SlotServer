@@ -1,7 +1,7 @@
 <?php
 // スロットじじいの台を全ユーザーで共有するサーバーの本体（PHP 8.0 以上）。
 // 台ごとの設定・モード・カウンタ・履歴と、ユーザーごとのプレイデータを、ゲームとは別の SQLite ファイルに保存する。
-// 抽選（SlotEngine.php）もここで行い、画面には決まった結果だけを渡す。手持ちのメダル（コイン）の枚数は保存しない。仕様：README.md
+// 抽選（SlotEngine.php）もここで行い、画面には決まった結果だけを渡す。手持ちのメダルの枚数も、座るごとに保存する（ゴールドはゲームが持つ）。仕様：README.md
 // ユーザーの確認（ログイン）は呼び出し側（WonderDungeon の server/slot.php と、手元用の tools/slot_worker.php）が行い、確かめたユーザーの ID と名前を渡す。
 declare(strict_types=1);
 require_once __DIR__ . '/SlotEngine.php';
@@ -22,6 +22,7 @@ final class SlotServer {
     private const SPIN = ['n' => 1, 'last' => 1, 'prev' => 1, 'next' => 1];
     // 使える券。枚数と代金は呼び出し側が受け持つ。取り決めは WonderDungeon の docs/slot-server-design.md の10章
     private const ITEMS = ['bonus', 'mcherry', 'set1', 'set3', 'high4', 'high5', 'high6', 'look', 'flag30', 'flag60', 'mode30', 'mode60', 'stock30', 'stock60'];
+    private const PACKS = [10, 20, 50]; // 1回に買えるメダルの枚数
     private const WAIT = 10;           // ほかの書き込みが終わるのを待つ秒数
     private const FREE = 'user_id = NULL, user_name = NULL, lease = NULL, played_at = NULL';
     private PDO $db;
@@ -63,7 +64,7 @@ SQL);
     // 表の作り替え。前からのデータベースにも、1回だけ行う（済んだ番号は user_version）
     private function migrate(): void {
         $version = fn(): int => (int)$this->row('PRAGMA user_version')['user_version'];
-        if ($version() >= 7) return;
+        if ($version() >= 8) return;
         $this->tx(function () use ($version): void {
             $v = $version(); // 同時に来た別の要求が済ませていれば、何もしない
             $now = "CAST(strftime('%s', 'now') AS INTEGER)"; $pace = self::PACE;
@@ -105,11 +106,22 @@ SQL);
                 $cols = array_column($this->rows('PRAGMA table_info(monitors)'), 'name');
                 foreach (['stock', 'stock_total'] as $col) if (!in_array($col, $cols, true)) $this->db->exec("ALTER TABLE monitors ADD COLUMN $col INTEGER NOT NULL DEFAULT 0");
             }
-            $this->db->exec('PRAGMA user_version = 7');
+            if ($v < 8) { // メダル：座るごと（lease ごと）の、今の枚数 medals と、買った枚数の累計 bought。台が空いた後も、残りを受け取れるように、消さずに残す
+                $this->db->exec('CREATE TABLE IF NOT EXISTS medals(lease TEXT PRIMARY KEY, user_id INTEGER NOT NULL, no INTEGER NOT NULL, medals INTEGER NOT NULL DEFAULT 0, bought INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL) WITHOUT ROWID');
+                $this->db->exec('CREATE INDEX IF NOT EXISTS medals_user ON medals(user_id)'); // 利用者1人分の記録の削除用
+            }
+            $this->db->exec('PRAGMA user_version = 8');
         });
     }
     // レバーの回数を、いまの着席の記録に加える
     private function levers(int $no, int $n): void { if ($n > 0) $this->run('UPDATE sits SET levers = levers + ? WHERE no = ? AND end_at IS NULL', [$n, $no]); }
+
+    // 座った時の lease のメダル [medals, bought]。v=2 で座った台、知らない lease、ほかの人の lease なら null
+    private function medals(string $lease, int $id): ?array {
+        $r = $this->row('SELECT medals, bought FROM medals WHERE lease = ? AND user_id = ?', [$lease, $id]);
+        return $r ? array_map('intval', $r) : null;
+    }
+    private function saveMedals(string $lease, ?int $n): void { if ($n !== null) $this->run('UPDATE medals SET medals = ?, updated_at = ? WHERE lease = ?', [$n, time(), $lease]); }
 
     private function run(string $sql, array $args = []): PDOStatement { $st = $this->db->prepare($sql); $st->execute($args); return $st; }
     private function rows(string $sql, array $args = []): array { return $this->run($sql, $args)->fetchAll(); }
@@ -171,7 +183,7 @@ SQL);
                 $e = self::engine($this->current($m), $s); $e->sit(); $this->store((int)$m['no'], $e, ['win' => $s['win'] ?? null]);
                 $this->run('UPDATE machines SET ' . self::FREE . ' WHERE no = ?', [$m['no']]);
             }
-            foreach (['players', 'wins', 'sits', 'item_uses', 'monitors', 'set_items'] as $t) { // sits は、台を空けて着席の記録を閉じた後に消す
+            foreach (['players', 'wins', 'sits', 'item_uses', 'monitors', 'set_items', 'medals'] as $t) { // sits は、台を空けて着席の記録を閉じた後に消す
                 $n[$t] = (int)$this->row("SELECT COUNT(*) AS n FROM $t WHERE user_id = ?", [$id])['n'];
                 if ($delete) $this->run("DELETE FROM $t WHERE user_id = ?", [$id]);
             }
@@ -219,13 +231,18 @@ SQL);
         if (!$out['mine']) return $out;
         $s = json_decode($m['state'], true) ?: [];
         $e = self::engine($m, $s); $e->monitor = $this->monitor($userId, $m);
-        return $out + ['n' => $s['n'] ?? null, 'after' => $e->after()] + ($this->debug ? ['debug' => $e->debug()] : []);
+        return $out + ['n' => $s['n'] ?? null, 'after' => $e->after()] + ($this->medals($lease, $userId) ?? []) + ($this->debug ? ['debug' => $e->debug()] : []);
     }
     // 台の行から、抽選を行う SlotEngine を作る
     private static function engine(array $m, array $s, ?array $player = null): SlotEngine {
         $graph = json_decode($m['graph'], true) ?: [];
         return new SlotEngine((int)$m['setting'], ['mode' => $m['mode'], 'stat' => ['games' => (int)$m['games'], 'big' => (int)$m['big'], 'reg' => (int)$m['reg'], 'diff' => $graph['diff'] ?? 0, 'days' => $graph['days'] ?? [], 'log' => json_decode($m['log'], true) ?: []],
             'player' => $player ?? SlotEngine::STAT] + $s, $s['prev'] ?? null);
+    }
+    // 座っている人が遊ぶ時の SlotEngine。v=2 で座った台では、メダルを数えず、ボーナス中は賭けない
+    private function seated(array $m, array $s, string $lease, int $id): SlotEngine {
+        $e = self::engine($m, $s, $this->player($id)); $e->medals = $this->medals($lease, $id)['medals'] ?? null; $e->bonusBet = $e->medals !== null;
+        return $e;
     }
     // SlotEngine の台を保存する。$extra：n・last・prev・next・win
     private function store(int $no, SlotEngine $e, array $extra): void {
@@ -272,7 +289,7 @@ SQL);
     }
 
     // API。$b は GET なら問い合わせの引数、POST なら本文の JSON、$u は確かめ済みのユーザー ['id' => 番号, 'name' => 名前]。[状態コード, 返す内容] を返す
-    // hall 全部の台の回数と使っている人、machine 1台の様子と新しい大当たり、start プレイ開始、spin 1ゲームの抽選と保存、item 券を使う、release 解放、rules 確率表と使える券。
+    // hall 全部の台の回数と使っている人、machine 1台の様子と新しい大当たり、start プレイ開始、spin 1ゲームの抽選と保存、item 券を使う、medals メダルの購入、release 解放、rules 確率表と使える券。
     // 抽選を画面で行う古い版（0.1.17.0 まで）では遊べない。start に v=2 が無ければ座らせず、save には、台を空けてから、解放された時と同じ返事をする（開いたままの古い画面は、メダルを払い戻して席を立つが、release は送らない）
     public function handle(string $method, string $route, $b, array $u): array {
         $id = (int)$u['id'];
@@ -282,16 +299,17 @@ SQL);
             return [200, ['maintenance' => $closed, 'closeIn' => self::closeIn(), 'machines' => array_map(fn($m) => ['no' => (int)$m['no'], 'games' => (int)$m['games'], 'big' => (int)$m['big'], 'reg' => (int)$m['reg'], 'user' => $m['user_name'],
                 'me' => $m['lease'] !== null && (int)$m['user_id'] === $id], $this->rows('SELECT no, games, big, reg, user_id, user_name, lease FROM machines ORDER BY no'))]];
         }
-        if ($method === 'GET' && $route === 'rules') return [200, SlotEngine::RULES + ['items' => self::ITEMS]];
+        if ($method === 'GET' && $route === 'rules') return [200, array_replace(SlotEngine::RULES, ($b['v'] ?? null) === '3' ? [] : SlotEngine::FREE) + ['items' => self::ITEMS]];
         $no = is_array($b) ? filter_var($b['no'] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1, 'max_range' => self::MACHINES]]) : false;
         if (!$no) return [400, ['error' => 'no']];
         $lease = is_string($b['lease'] ?? null) ? $b['lease'] : '';
-        if ($closed && in_array($route, ['start', 'save', 'spin'], true)) return [503, ['error' => 'maintenance']];
+        if ($closed && in_array($route, ['start', 'save', 'spin', 'medals'], true)) return [503, ['error' => 'maintenance']];
         switch ("$method $route") {
             case 'GET machine': return $this->machine($no, $lease, $id, preg_match('/^[0-9]{1,15}$/', (string)($b['since'] ?? '')) ? (int)$b['since'] : -1);
-            case 'POST start': return ($b['v'] ?? null) === 2 ? $this->start($no, $id, (string)$u['name'], $b['player'] ?? null) : [422, ['error' => 'invalid']];
+            case 'POST start': return in_array($b['v'] ?? null, [2, 3], true) ? $this->start($no, $id, (string)$u['name'], $b['player'] ?? null, $b['v'] === 3) : [422, ['error' => 'invalid']];
             case 'POST spin': return $this->spin($no, $lease, $id, $b);
             case 'POST item': return $this->item($no, $lease, $id, $b, $closed);
+            case 'POST medals': return $this->buy($no, $lease, $id, $b);
             case 'POST save': $this->release($no, $lease, $id, []); return [409, ['error' => 'lost']];
             case 'POST release': return $this->release($no, $lease, $id, $b);
         }
@@ -304,16 +322,17 @@ SQL);
         $last = $wins ? end($wins)['id'] : ($since < 0 ? (int)$this->row('SELECT COALESCE(MAX(id), 0) AS n FROM wins')['n'] : $since);
         return [200, ['maintenance' => self::maintenance()[0], 'closeIn' => self::closeIn(), 'machine' => $this->view($no, $lease, $id), 'player' => $this->player($id), 'wins' => $wins, 'last' => $last]];
     }
-    // $old：ゲームのセーブに残る、前からの累計。サーバーに累計が無い人の分だけ引き継ぐ
-    private function start(int $no, int $id, string $name, $old): array {
+    // $old：ゲームのセーブに残る、前からの累計。サーバーに累計が無い人の分だけ引き継ぐ。$medals：メダルの枚数をサーバーで持つ（v=3）
+    private function start(int $no, int $id, string $name, $old, bool $medals): array {
         if ($old !== null && !($old = self::stat($old))) return [422, ['error' => 'invalid']];
         $this->releaseIdle(); // Cron が止まっていても、40分を過ぎた台には座れるようにする
         $lease = bin2hex(random_bytes(16));
-        $ok = $this->tx(function () use ($no, $id, $name, $lease, $old): bool {
+        $ok = $this->tx(function () use ($no, $id, $name, $lease, $old, $medals): bool {
             $m = $this->current($this->row('SELECT * FROM machines WHERE no = ?', [$no]));
             if ($m['lease'] !== null && (int)$m['user_id'] !== $id) return false;
             $this->run('UPDATE machines SET ' . self::FREE . ' WHERE user_id = ? AND no <> ?', [$id, $no]); // 座れるのは1人1台
             $this->run('UPDATE machines SET user_id = ?, user_name = ?, lease = ?, played_at = ? WHERE no = ?', [$id, $name, $lease, time(), $no]);
+            if ($medals) $this->run('INSERT INTO medals(lease, user_id, no, updated_at) VALUES(?, ?, ?, ?)', [$lease, $id, $no, time()]);
             // 前に座っていた人の、ゲームの途中（目押し・リプレイ・未告知）は引き継がない
             $s = json_decode($m['state'], true) ?: [];
             $e = self::engine($m, $s); $e->sit(); $this->store($no, $e, ['n' => 0, 'win' => $s['win'] ?? null]);
@@ -339,10 +358,11 @@ SQL);
             if (!isset($s['n']) || !is_int($n)) return [422, ['error' => 'invalid']];
             if ($n === $s['n'] && isset($s['last'])) return [200, $s['last']];
             if ($n !== $s['n'] + 1) return [409, ['error' => 'order']];
-            $e = self::engine($m, $s, $this->player($id));
+            $e = $this->seated($m, $s, $lease, $id);
             if (!$e->accepts($landed)) return [422, ['error' => 'invalid']];
             $r = $e->commit($landed);
             if (!$e->fixedBet() && !self::int($b['bet'] ?? null, 1, 3)) return [422, ['error' => 'invalid']];
+            if ($e->medals !== null && !$e->fixedBet() && $e->medals < $b['bet']) return [422, ['error' => 'medals']];
             // 平均で PACE 秒に1回まで。早く届いた分は、1ゲームだけ先に受け付ける
             $now = microtime(true); $pace = getenv('SLOT_PACE'); $pace = $pace !== false && $pace !== '' ? (float)$pace : self::PACE; $next = $s['next'] ?? 0;
             if ($now < $next - $pace) return [429, ['error' => 'fast', 'wait' => (int)ceil(($next - $pace - $now) * 1000)]];
@@ -352,9 +372,23 @@ SQL);
             if ($out['after']['end']) $this->ended($win, $out['after']['end']['pay']);
             $this->store($no, $e, ['n' => $n, 'last' => $out, 'prev' => $e->prev, 'next' => max($now, $next) + $pace, 'win' => $win, 'set' => (int)$m['setting']]);
             $this->run('UPDATE machines SET played_at = ? WHERE no = ?', [time(), $no]);
-            $this->levers($no, 1);
+            $this->levers($no, 1); $this->saveMedals($lease, $e->medals);
             $this->savePlayer($id, $m['user_name'], $e->m['player']);
             return [200, $out];
+        });
+    }
+    // メダルを買う。代金のゴールドはゲームが受け持つ。$b['bought'] は買う前の累計で、もう足してあれば送り直しとみなし、足さずに今の枚数を返す
+    private function buy(int $no, string $lease, int $id, array $b): array {
+        $add = $b['add'] ?? null; $bought = $b['bought'] ?? null;
+        if (!in_array($add, self::PACKS, true) || !self::int($bought, 0, 10 ** 12)) return [422, ['error' => 'invalid']];
+        return $this->tx(function () use ($no, $lease, $id, $add, $bought): array {
+            if (!$this->seat($no, $lease, $id)) return [409, ['error' => 'lost']];
+            $now = $this->medals($lease, $id);
+            if (!$now) return [422, ['error' => 'invalid']];
+            if ($now['bought'] === $bought + $add) return [200, $now];
+            if ($now['bought'] !== $bought) return [409, ['error' => 'order'] + $now];
+            $this->run('UPDATE medals SET medals = medals + ?, bought = bought + ?, updated_at = ? WHERE lease = ?', [$add, $add, time(), $lease]);
+            return [200, $this->medals($lease, $id)];
         });
     }
     // 券を使う：前のゲームを確定してから働かせる。呼び出し側は 200 以外で券を戻すので、断る時は何も変えない（確かめ終わるまで書き込まない）。
@@ -370,12 +404,12 @@ SQL);
             $s = json_decode($m['state'], true) ?: [];
             if (!isset($s['n']) || !is_int($n)) return [422, ['error' => 'invalid']];
             if ($n !== $s['n']) return [409, ['error' => 'order']];
-            $e = self::engine($m, $s, $this->player($id));
+            $e = $this->seated($m, $s, $lease, $id);
             if (!$e->accepts($landed)) return [422, ['error' => 'invalid']];
             $extra = array_intersect_key($s, self::SPIN); unset($extra['prev']);
             if ($e->prev) {
                 $extra['win'] = $this->record($e->commit($landed), $e, $m, $s['win'] ?? null, $id);
-                $this->savePlayer($id, $m['user_name'], $e->m['player']);
+                $this->savePlayer($id, $m['user_name'], $e->m['player']); $this->saveMedals($lease, $e->medals);
             } else $extra['win'] = $s['win'] ?? null;
             $e->item($item);
             $this->store($no, $e, $extra);
@@ -394,22 +428,23 @@ SQL);
             return [200, $out];
         });
     }
-    // 解放：spin で遊んだ台は、最後のゲームを、実際に止まった役で確定してから空ける。番号や役が合わなければ、仮に確定した内容のまま空ける（席を立てなくなるのを防ぐ）
+    // 解放：spin で遊んだ台は、最後のゲームを、実際に止まった役で確定してから空ける。番号や役が合わなければ、仮に確定した内容のまま空ける（席を立てなくなるのを防ぐ）。
+    // 清算するメダルを返す（v=2 の台は null）。先に台が空いていても、同じ lease で何度呼んでも、残っている枚数を返す
     private function release(int $no, string $lease, int $id, array $b): array {
         return $this->tx(function () use ($no, $lease, $id, $b): array {
             $m = $this->seat($no, $lease, $id);
-            if (!$m) return [200, null];
+            if (!$m) return [200, $this->medals($lease, $id)];
             $s = json_decode($m['state'], true) ?: []; $landed = $b['landed'] ?? null;
             if (isset($s['n'])) {
-                $win = $s['win'] ?? null; $e = self::engine($m, $s, $this->player($id));
+                $win = $s['win'] ?? null; $e = $this->seated($m, $s, $lease, $id);
                 if (($b['n'] ?? null) === $s['n'] && $e->prev && $e->accepts($landed)) {
                     $win = $this->record($e->commit($landed), $e, $m, $win, $id);
-                    $this->savePlayer($id, $m['user_name'], $e->m['player']);
+                    $this->savePlayer($id, $m['user_name'], $e->m['player']); $this->saveMedals($lease, $e->medals);
                 }
                 $e->sit(); $this->store($no, $e, ['win' => $win]);
             }
             $this->run('UPDATE machines SET ' . self::FREE . ' WHERE no = ?', [$no]);
-            return [200, null];
+            return [200, $this->medals($lease, $id)];
         });
     }
 }

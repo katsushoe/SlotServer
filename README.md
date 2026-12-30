@@ -12,6 +12,7 @@
 | `php/cron.php` | Cron で1分ごとに動かす定期処理（全体リセットと、台の解放） |
 | `php/user_delete.php` | 利用者1人分の記録を消す管理用のコマンド（下の「利用者1人分の記録の削除」） |
 | `tests/test_slot_server.cjs` | API・定期処理・メンテナンスを確かめるテスト |
+| `tests/test_slot_medals.cjs` | メダルの枚数（`v=3` の `start`・`spin`・`item`・`medals`・`release`）を確かめるテスト |
 | `tests/test_slot_spin.cjs` | `spin`・`item`・`rules` と、`start`・`machine`・`release` の抽選に関わる動きを確かめるテスト |
 | `tests/test_slot_engine.cjs` | 抽選が、照合用データと1ゲームずつ一致することを確かめるテスト |
 | `tools/measure.php` | 設定ごとのボーナス確率・機械割・当選のきっかけの内訳を、何億回も回して測る |
@@ -28,15 +29,16 @@ WonderDungeon では `api/slot/` の下に置かれ、すべてログイン（`X
 | --- | --- | --- |
 | `GET hall` | なし | `maintenance`・`closeIn` と、100台の一覧 `machines`（`no`・ゲーム数・BIG・REG・遊んでいる人の名前 `user`・自分の台か `me`） |
 | `GET machine` | `no`・`since`・`lease` | `maintenance`・`closeIn`、台の様子 `machine`、自分の累計 `player`、`since` より後の全ユーザーの大当たり `wins` と最後の番号 `last`。5秒ごとの更新に使う。遊んでいる本人にだけ、`after` と `n` を返す |
-| `POST start` | `v`（必ず 2）・`no`・`player` | プレイ開始。台を占有し `lease` と `closeIn` を返す。使用中は 409 `busy` |
+| `POST start` | `v`（2 か 3。3 なら、メダルの枚数をサーバーで持つ）・`no`・`player` | プレイ開始。台を占有し `lease` と `closeIn` を返す。使用中は 409 `busy` |
 | `POST spin` | `no`・`lease`・`n`・`bet`・`landed` | 1ゲームの抽選と保存（下の「抽選」） |
 | `POST item` | `no`・`lease`・`n`・`landed`・`item`・`key` | 券を使う（下の「券」） |
-| `GET rules` | なし | 確率・払い出し・機械割の表と、使える券の一覧 `items` |
+| `POST medals` | `no`・`lease`・`add`・`bought` | メダルを買う（下の「メダル」） |
+| `GET rules` | `v` | 確率・払い出し・機械割の表と、使える券の一覧 `items`。`v=3` が無ければ、`bonusPay`・`bonusTarget`・`payback` は `v=2` の台の値 |
 | `POST save` | `no`・`lease` | 廃止。本人の台なら空けて、いつも 409 `lost` を返す（下の「古い版のゲーム」） |
-| `POST release` | `no`・`lease`・`n`・`landed` | プレイ終了。最後のゲームを確定して、台を空ける。`n` か `landed` が合わない時は、仮に確定した内容のまま空ける |
+| `POST release` | `no`・`lease`・`n`・`landed` | プレイ終了。最後のゲームを確定して、台を空ける。`n` か `landed` が合わない時は、仮に確定した内容のまま空ける。`v=3` で座った `lease` には、清算する `medals`・`bought` を返す（下の「メダル」）。ほかは `null` |
 
 - `closeIn` は、サーバーの時計で数えた閉店（メンテナンスの開始）までの残り秒数です。閉店中は 0、メンテナンスの時間が無い設定では `null` です。閉店のアナウンスは、端末の時計ではなくこの値を基準にします。
-- メンテナンス中の `start`・`spin`・`item`・`save` は 503 `maintenance` です。
+- メンテナンス中の `start`・`spin`・`item`・`medals`・`save` は 503 `maintenance` です。
 - 番号や形式の誤りは 400、無い API は 404 です。
 - 1人が占有できるのは1台です。別の台で `start` すると、前の台は空きます。
 - 同じユーザーの大当たりは、台が違っても、10秒以内の2つ目を知らせません。知らせは10分で消えます。
@@ -55,10 +57,36 @@ WonderDungeon では `api/slot/` の下に置かれ、すべてログイン（`X
 | 409 `lost` | 台が解放済み |
 | 409 `order` | 通し番号が合わない |
 | 422 `invalid` | おかしな値 |
+| 422 `medals` | メダルが足りない（`v=3` の台） |
 | 429 `fast` | 平均で4秒に1回より速い（1ゲームの余裕あり）。`wait` は、受け付けるまでのミリ秒 |
 | 503 `maintenance` | メンテナンス中 |
 
 デバッグモードでは、`spin`・`start`・`machine` の返事に台の中身 `debug` が入り、`spin` の `boost`（DEBUGメニューで ON にした項目）が効きます。
+
+### メダル（`v=3`）
+
+リロードしてもメダルが消えないように、`start` に `v=3` を付けて座った台では、手持ちの枚数をサーバーで持ちます。ゴールドと、メダルの値段は WonderDungeon の担当です。`v=2` で座った台では枚数を見ず、返事にも入れません。
+
+- 座るごと（`lease` ごと）に、今の枚数 `medals` と、座ってから買った枚数の累計 `bought` を保存します。座った時はどちらも 0 です。
+- `spin` は、抽選と同じトランザクションで、賭けた枚数を引いて払い出しを足します。ボーナス中も引き、引かないのはリプレイの次だけです。足りなければ 422 `medals` で断り、何も変えません。
+- ボーナス中のベルとスイカの払い出しは、賭けた枚数に比例します（3枚掛けで弱ベル15・強ベル21・スイカ18枚）。3枚掛けの払い出しの合計は平均で BIG 330枚・REG 140枚くらいで、賭けた分を引くと180枚・80枚くらい増えます。
+- `bonus.pay`・`end.pay` と `wins.pay` は、賭けた枚数を引く前の、払い出しの合計です。
+- `v=2` の台のボーナス中は、今までどおり賭けずに、弱ベル8・強ベルとスイカ12枚を払い出します（`SlotEngine::FREE`）。`v=2` のゲームを使わなくなったら、この処理は消せます。
+- `spin` の `after` と `hit.after` に、3つ止まった後の枚数 `medals` が入ります。取りこぼした時は、次の `spin`・`item`・`release` の `landed` で払い出しの差を直します。
+- `start`・`machine`・`item` の `machine` には、本人の台の時だけ `medals`・`bought` が入ります。最後のゲームは、仮に確定した枚数です。
+- 同じ `n` の `spin` と同じ `key` の `item` の送り直しには前と同じ返事を返すので、その間に買った分は返事の `medals` に入りません。
+
+購入は `POST medals` で、`add` は 10・20・50、`bought` は買う前の累計です。
+
+| サーバーの `bought` | 返事 |
+| --- | --- |
+| 渡した `bought` と同じ | `add` を足して、`medals`・`bought` を返す |
+| 渡した `bought`＋`add` と同じ | 送り直しとみなし、足さずに今の `medals`・`bought` を返す |
+| それ以外 | 409 `order` と、今の `medals`・`bought` |
+
+- 台が空いていれば 409 `lost`、`v=2` の台とおかしな値は 422 `invalid` です。購入では、40分の無プレイ時間は0に戻りません。
+- `release` は、本人の `lease` なら何度呼んでも同じ `medals`・`bought` を返します。40分の解放・全体リセット・別の台への着席で先に台が空いていても、メンテナンス中でも同じです。
+- ゴールドを本当に払ったかは、サーバーでは確かめられません。
 
 ### 古い版のゲーム
 
@@ -94,7 +122,7 @@ WonderDungeon では `api/slot/` の下に置かれ、すべてログイン（`X
 ### 確率を変える時
 
 1. `php/SlotEngine.php` の `RULES` を直します。
-2. `php tools/measure.php` で、設定ごとのボーナス確率と機械割を測ります（各設定5億ゲーム、手元のPCで1分ほど。Rust の `rustc` が必要）。測った値で、説明画面に出る `odds` と `payback` を直します。
+2. `php tools/measure.php` で、設定ごとのボーナス確率と機械割を測ります（各設定5億ゲーム、手元のPCで1分ほど。Rust の `rustc` が必要）。測った値で、説明画面に出る `odds` と `payback` を直します。測るのは `v=3` の台です。
 3. `php tools/make_vectors.php` で照合用データを作り直し、下の「テスト」を実行します。
 4. WonderDungeon に、変えた値を知らせます。説明画面は `GET rules` の項目を直接使うので、`RULES` の項目の名前や形を変える時は、変える前に知らせます。`docs/slot-spec.md` の数値と、画面の説明文に直接書かれた数値は、WonderDungeon で直します。
 
@@ -112,9 +140,8 @@ WonderDungeon では `api/slot/` の下に置かれ、すべてログイン（`X
 | `item_uses` | 券を使った記録（使った人・`key`・券・台番号・返事・時刻）。送り直しで二重に働かないように、自動では削除しない |
 | `monitors` | ユーザーごとの、フラグ・モード・ボーナスストックのモニターが終わる時刻と `total`。全体リセットで消す |
 | `set_items` | 台ごとの、設定を変える券（使った人・券・設定・終わる時刻・`total`）。台の元の設定は `machines.setting` に残す。全体リセットで消す |
+| `medals` | 座るごと（`lease` ごと）のメダルの枚数と、買った枚数の累計（使った人・台番号・最後に変わった時刻）。台が空いた後に受け取れるように、全体リセットでも消さず、自動では削除しない |
 | `meta` | 最後に全体リセットした時刻 |
-
-メダルの枚数は保存しません（送られてきても捨てます）。
 
 ### 大当たりの記録（`wins`）
 
@@ -181,7 +208,7 @@ Cron が止まっていても、次に API が呼ばれた時に全体リセッ�
    php /srv/wonderdungeon/SlotServer/php/user_delete.php /var/lib/wonderdungeon/prod/slot.db 123 --yes
    ```
 
-- 消すのは、`players`・`wins`・`sits`・`item_uses`・`monitors`・`set_items` の、その人の行すべてです。座っている台（件数の `machines`）は、ゲームの途中の内容を消して空けます。
+- 消すのは、`players`・`wins`・`sits`・`item_uses`・`monitors`・`set_items`・`medals` の、その人の行すべてです。座っている台（件数の `machines`）は、ゲームの途中の内容を消して空けます。
 - 台のゲーム数・BIG・REG・グラフ・当選履歴は残します。番号や名前は入っていません。
 - `wins` と `play_times` の集計は、その人の分だけ減ります。その人が使った、設定を変える券の効果も終わります。
 - 消した後に `slot.db` を詰め直し、空いた場所にも前の内容を残しません。その間、ほかの書き込みは待つので、メンテナンス中（3時〜6時）に行います。
@@ -193,6 +220,7 @@ Cron が止まっていても、次に API が呼ばれた時に全体リセッ�
 ```powershell
 node tests/test_slot_engine.cjs
 node tests/test_slot_spin.cjs
+node tests/test_slot_medals.cjs
 node tests/test_slot_server.cjs
 ```
 

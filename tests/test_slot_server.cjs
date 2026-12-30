@@ -47,7 +47,7 @@ async function check(name, start, release) {
     const mine = (await api(1, 'GET', `machine?no=10&since=0&lease=${a.lease}`)).json; assert(mine.machine.mine && mine.machine.n === s1.n && mine.machine.after.bonus.type === 'big' && mine.player.big === 1);
     // 古い版（0.1.17.0 まで）では遊べない：v 無しでは座れず、save は台が解放された時と同じ返事をする。本人の台でなければ、何も変えない
     const every = () => JSON.stringify(['machines', 'players', 'wins', 'sits'].map(t => sql(db, `SELECT * FROM ${t}`))), was = every();
-    for (const v of [undefined, 1, '2']) { const r = await api(3, 'POST', 'start', { v, no: 11 }); assert.deepEqual([r.status, r.json.error], [422, 'invalid'], 'v ' + v); }
+    for (const v of [undefined, 1, '2', '3', 4]) { const r = await api(3, 'POST', 'start', { v, no: 11 }); assert.deepEqual([r.status, r.json.error], [422, 'invalid'], 'v ' + v); }
     const save = async (user, no, lease) => { const r = await api(user, 'POST', 'save', { no, lease, state: { mode: 'I', stock: 99 }, stat: stat(), player: stat({ games: 500 }), win: 'big' }); assert.deepEqual([r.status, r.json.error], [409, 'lost']); };
     await save(2, 10, a.lease); await save(1, 10, 'f'.repeat(32)); await save(1, 10); await save(1, 12, a.lease); assert.equal(every(), was, 'nothing is saved');
     // 古い版で座ったままの本人の台（通し番号 n が無い）は、送られた内容を保存せずに空ける。ほかの台は変わらない
@@ -116,13 +116,13 @@ async function check(name, start, release) {
     // 営業時間を変える前（5 まで）のデータベース：0時に済ませた全体リセットを、3時に済ませたことにする。先の時刻にはしない
     for (const [ago, left] of [[20000, 9200], [100, 0]]) {
       sql(db, "UPDATE meta SET value = CAST(strftime('%s','now') AS INTEGER) - ?", ago); sql(db, 'PRAGMA user_version = 5'); await api(3, 'GET', 'hall');
-      const [[now, at, v]] = sql(db, "SELECT CAST(strftime('%s','now') AS INTEGER), value, (SELECT user_version FROM pragma_user_version) FROM meta WHERE key = 'reset_at'"); assert(v === 7 && now - at >= left && now - at < left + 60, `reset_at ${now - at}`);
+      const [[now, at, v]] = sql(db, "SELECT CAST(strftime('%s','now') AS INTEGER), value, (SELECT user_version FROM pragma_user_version) FROM meta WHERE key = 'reset_at'"); assert(v === 8 && now - at >= left && now - at < left + 60, `reset_at ${now - at}`);
     }
     // ストックのモニターが無い版（6）のデータベース：効いているモニターを残したまま、列だけを加える
     sql(db, 'DROP TABLE monitors'); sql(db, 'CREATE TABLE monitors(user_id INTEGER PRIMARY KEY, flag INTEGER NOT NULL DEFAULT 0, flag_total INTEGER NOT NULL DEFAULT 0, mode INTEGER NOT NULL DEFAULT 0, mode_total INTEGER NOT NULL DEFAULT 0)');
     sql(db, 'INSERT INTO monitors VALUES(9, 4000000000, 1800, 5, 3600)'); sql(db, 'PRAGMA user_version = 6'); const at6 = sql(db, "SELECT value FROM meta WHERE key = 'reset_at'");
     await Promise.all([1, 2, 3].map(u => api(u, 'GET', 'hall'))); assert.deepEqual(sql(db, 'SELECT user_id, flag, flag_total, mode, mode_total, stock, stock_total FROM monitors'), [[9, 4000000000, 1800, 5, 3600, 0, 0]]);
-    assert.deepEqual(sql(db, "SELECT value, (SELECT user_version FROM pragma_user_version) FROM meta WHERE key = 'reset_at'"), [[at6[0][0], 7]], 'no reset'); sql(db, 'DELETE FROM monitors');
+    assert.deepEqual(sql(db, "SELECT value, (SELECT user_version FROM pragma_user_version) FROM meta WHERE key = 'reset_at'"), [[at6[0][0], 8]], 'no reset'); sql(db, 'DELETE FROM monitors');
     // 解放処理が止まっていても、40分を過ぎた台には座れる
     await api(1, 'POST', 'start', { v: 2, no: 20 }); age(2405); assert.equal((await api(2, 'POST', 'start', { v: 2, no: 20 })).status, 200);
     // 同時に押しても、座れるのは1人だけ
@@ -130,21 +130,22 @@ async function check(name, start, release) {
     assert(race.some(r => r.status === 200) && race.every(r => [200, 409].includes(r.status)) && new Set(race.map((r, i) => r.status === 200 && i % 3).filter(x => x !== false)).size === 1, 'race: ' + race.map(r => r.status));
     assert.deepEqual(sql(db, 'SELECT setting FROM machines ORDER BY no').map(r => r[0]), sets, 'settings never change');
     // 利用者1人分の記録の削除：件数を見るだけでは何も変わらず、--yes で、その人の分だけを消す
-    const tables = ['players', 'wins', 'sits', 'item_uses', 'monitors', 'set_items'], secret = 'ケシテネ4';
+    const tables = ['players', 'wins', 'sits', 'item_uses', 'monitors', 'set_items', 'medals'], secret = 'ケシテネ4';
     const s5 = seat(4, 60, (await api(4, 'POST', 'start', { v: 2, no: 60, name: secret })).json);
     await aim(s5, 'big'); await land(s5, 'big');
     for (const item of ['set1', 'flag30']) { const r = await api(4, 'POST', 'item', { no: 60, lease: s5.lease, n: s5.n, item, key: 'delete' + item, landed: null }); assert.equal(r.status, 200, item + JSON.stringify(r.json)); }
+    for (const [id, lease] of [[4, 'a'], [4, 'b'], [5, 'c']]) sql(db, 'INSERT INTO medals VALUES(?, ?, 60, 10, 20, 0)', lease, id);
     const del = (...args) => spawnSync('php', ['php/user_delete.php', ...args], { cwd: root, env, encoding: 'utf8' });
     const owned = id => tables.map(t => sql(db, `SELECT COUNT(*) FROM ${t} WHERE user_id = ?`, id)[0][0]), others = () => JSON.stringify([...tables.map(t => sql(db, `SELECT * FROM ${t} WHERE user_id <> 4`)), sql(db, 'SELECT * FROM machines WHERE no <> 60')]);
     const totals = () => sql(db, 'SELECT setting, mode, games, big, reg, graph, log FROM machines WHERE no = 60'), full = () => JSON.stringify([...tables, 'machines'].map(t => sql(db, `SELECT * FROM ${t}`)));
-    assert.deepEqual(owned(4), [1, 1, 1, 2, 1, 1]); const all = full(), rest = others(), total = totals();
-    let r = del(db, '4'); assert.equal(r.status, 0, r.stderr); assert.match(r.stdout, /^machines: 1\nplayers: 1\nwins: 1\nsits: 1\nitem_uses: 2\nmonitors: 1\nset_items: 1\nまだ消していません/); assert.equal(full(), all, 'counting changes nothing');
+    assert.deepEqual(owned(4), [1, 1, 1, 2, 1, 1, 2]); const all = full(), rest = others(), total = totals();
+    let r = del(db, '4'); assert.equal(r.status, 0, r.stderr); assert.match(r.stdout, /^machines: 1\nplayers: 1\nwins: 1\nsits: 1\nitem_uses: 2\nmonitors: 1\nset_items: 1\nmedals: 2\nまだ消していません/); assert.equal(full(), all, 'counting changes nothing');
     for (const args of [[], [db], [db, 'x'], [db, '0'], [db, '4', '--no'], [db, '4', '--yes', '5']]) assert.equal(del(...args).status, 2, 'usage: ' + args); assert.equal(full(), all, 'wrong arguments change nothing');
     r = del(db, '4', '--yes'); assert.equal(r.status, 0, r.stderr); assert.match(r.stdout, /machines: 1\n.*利用者 4 の記録を消しました/s);
-    assert.deepEqual(owned(4), [0, 0, 0, 0, 0, 0]); assert.equal(others(), rest, 'other users stay'); assert.deepEqual(totals(), total, 'the machine keeps its totals');
+    assert.deepEqual(owned(4), [0, 0, 0, 0, 0, 0, 0]); assert.equal(others(), rest, 'other users stay'); assert.deepEqual(totals(), total, 'the machine keeps its totals');
     assert.deepEqual(sql(db, "SELECT user_id, user_name, lease, played_at, json_extract(state, '$.n'), json_extract(state, '$.last') FROM machines WHERE no = 60"), [[null, null, null, null, null, null]], 'the seat is freed');
     for (const f of [db, db + '-wal']) assert(!fs.existsSync(f) || !fs.readFileSync(f).includes(secret), 'the name is not left in ' + path.basename(f));
-    assert.equal((await play(s5)).status, 409, 'cannot go on'); assert.deepEqual(owned(4), [0, 0, 0, 0, 0, 0]);
+    assert.equal((await play(s5)).status, 409, 'cannot go on'); assert.deepEqual(owned(4), [0, 0, 0, 0, 0, 0, 0]);
     r = del(db, '4', '--yes'); assert.equal(r.status, 0); assert.match(r.stdout, /machines: 0\nplayers: 0\n/); assert.equal(others(), rest, 'deleting again changes nothing');
     const n60 = await api(2, 'POST', 'start', { v: 2, no: 60 }); assert(n60.status === 200 && n60.json.machine.after.bonus.type === 'big', 'the next player continues the machine'); await api(2, 'POST', 'release', { no: 60, lease: n60.json.lease });
     await maintenance(name, db, start, release, sets);
