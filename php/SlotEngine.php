@@ -75,7 +75,7 @@ final class SlotEngine {
 
     public array $m;            // 台
     public ?array $prev = null; // 仮に確定した前のゲーム：before そのゲームの前の台、g 引いた内容
-    public array $monitor = []; // after の monitor に入れるもの：flag・mode（中身の value は、ここで付ける）と set（設定を変える券。value は券の id）
+    public array $monitor = []; // after の monitor に入れるもの：flag・mode・stock（中身の value と、flag の loop・stockLoop は、ここで付ける）と set（設定を変える券。value は券の id）
     private int $set;
     private $rand;
     private array $boost = [];
@@ -141,6 +141,7 @@ final class SlotEngine {
     public function after(?array $end = null): array {
         $m = $this->m; $monitor = [];
         foreach ($this->monitor as $k => $v) $monitor[$k] = $v + ['value' => $m[$k] ?? null];
+        if (isset($monitor['flag'])) $monitor['flag'] += ['loop' => $m['loop'], 'stockLoop' => $m['stockLoop']]; // 天国・超天国のフラグと、ループストックの継続率
         return ['lamp' => $m['flag'] !== null && !$m['quiet'], 'jiji' => $m['jiji'], 'heaven' => $m['heaven'], 'bonus' => $m['bonus'], 'free' => $m['free'], 'end' => $end, 'stat' => $m['stat']] + ($monitor ? ['monitor' => $monitor] : []);
     }
     // デバッグパネル用の、台の中身

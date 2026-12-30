@@ -21,7 +21,7 @@ final class SlotServer {
     // 席を立つと消す。ほかに、win 最後の大当たりの、wins の番号と、set 最後のゲームの時に効いていた設定がある
     private const SPIN = ['n' => 1, 'last' => 1, 'prev' => 1, 'next' => 1];
     // 使える券。枚数と代金は呼び出し側が受け持つ。取り決めは WonderDungeon の docs/slot-server-design.md の10章
-    private const ITEMS = ['bonus', 'mcherry', 'set1', 'set3', 'high4', 'high5', 'high6', 'look', 'flag30', 'flag60', 'mode30', 'mode60'];
+    private const ITEMS = ['bonus', 'mcherry', 'set1', 'set3', 'high4', 'high5', 'high6', 'look', 'flag30', 'flag60', 'mode30', 'mode60', 'stock30', 'stock60'];
     private const WAIT = 10;           // ほかの書き込みが終わるのを待つ秒数
     private const FREE = 'user_id = NULL, user_name = NULL, lease = NULL, played_at = NULL';
     private PDO $db;
@@ -63,7 +63,7 @@ SQL);
     // 表の作り替え。前からのデータベースにも、1回だけ行う（済んだ番号は user_version）
     private function migrate(): void {
         $version = fn(): int => (int)$this->row('PRAGMA user_version')['user_version'];
-        if ($version() >= 6) return;
+        if ($version() >= 7) return;
         $this->tx(function () use ($version): void {
             $v = $version(); // 同時に来た別の要求が済ませていれば、何もしない
             $now = "CAST(strftime('%s', 'now') AS INTEGER)"; $pace = self::PACE;
@@ -101,7 +101,11 @@ SQL);
                 // 0時に済ませたその日の全体リセットを、3時に済ませたことにする（営業中に入れ替えても、遊んでいる台を空けない）
                 $this->db->exec("UPDATE meta SET value = MIN(value + 10800, $now) WHERE key = 'reset_at'");
             }
-            $this->db->exec('PRAGMA user_version = 6');
+            if ($v < 7) { // ボーナスストックのモニター。効いているモニターは、そのまま残す
+                $cols = array_column($this->rows('PRAGMA table_info(monitors)'), 'name');
+                foreach (['stock', 'stock_total'] as $col) if (!in_array($col, $cols, true)) $this->db->exec("ALTER TABLE monitors ADD COLUMN $col INTEGER NOT NULL DEFAULT 0");
+            }
+            $this->db->exec('PRAGMA user_version = 7');
         });
     }
     // レバーの回数を、いまの着席の記録に加える
@@ -254,10 +258,10 @@ SQL);
         $up = $this->row('SELECT * FROM set_items WHERE no = ? AND until > ?', [$m['no'], time()]);
         return ['setting' => $up ? $up['setting'] : $m['setting'], 'base' => (int)$m['setting'], 'up' => $up] + $m;
     }
-    // その人に見せる、効いているモニター（flag・mode）と、その人がこの台（$m：current の行）に使った、設定を変える券（set。設定の値は入れない）。left 残り秒数、total 最後に使った時の残り秒数
+    // その人に見せる、効いているモニター（flag・mode・stock）と、その人がこの台（$m：current の行）に使った、設定を変える券（set。設定の値は入れない）。left 残り秒数、total 最後に使った時の残り秒数
     private function monitor(int $userId, array $m): array {
         $now = time(); $out = []; $r = $this->row('SELECT * FROM monitors WHERE user_id = ?', [$userId]);
-        foreach (['flag', 'mode'] as $k) if ($r && $r[$k] > $now) $out[$k] = ['left' => $r[$k] - $now, 'total' => (int)$r[$k . '_total']];
+        foreach (['flag', 'mode', 'stock'] as $k) if ($r && $r[$k] > $now) $out[$k] = ['left' => $r[$k] - $now, 'total' => (int)$r[$k . '_total']];
         $up = $m['up'];
         if ($up && (int)$up['user_id'] === $userId && $up['until'] > $now) $out['set'] = ['left' => $up['until'] - $now, 'total' => (int)$up['total'], 'value' => $up['item']];
         return $out;
@@ -381,7 +385,7 @@ SQL);
                 $total = $left(self::SET_TIME);
                 $this->run('REPLACE INTO set_items(no, user_id, item, setting, until, total) VALUES(?, ?, ?, ?, ?, ?)', [$no, $id, $item, $kind === 'set' ? min(6, $m['base'] + $value) : random_int($value, 6), time() + $total, $total]);
             }
-            if ($kind === 'flag' || $kind === 'mode') { // 効いている間なら、残り時間に足す
+            if (in_array($kind, ['flag', 'mode', 'stock'], true)) { // 効いている間なら、残り時間に足す
                 $total = $left(($this->monitor($id, $m)[$kind]['left'] ?? 0) + $value * 60);
                 $this->run("INSERT INTO monitors(user_id, $kind, {$kind}_total) VALUES(?, ?, ?) ON CONFLICT(user_id) DO UPDATE SET $kind = excluded.$kind, {$kind}_total = excluded.{$kind}_total", [$id, time() + $total, $total]);
             }

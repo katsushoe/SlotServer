@@ -116,8 +116,13 @@ async function check(name, start, release) {
     // 営業時間を変える前（5 まで）のデータベース：0時に済ませた全体リセットを、3時に済ませたことにする。先の時刻にはしない
     for (const [ago, left] of [[20000, 9200], [100, 0]]) {
       sql(db, "UPDATE meta SET value = CAST(strftime('%s','now') AS INTEGER) - ?", ago); sql(db, 'PRAGMA user_version = 5'); await api(3, 'GET', 'hall');
-      const [[now, at, v]] = sql(db, "SELECT CAST(strftime('%s','now') AS INTEGER), value, (SELECT user_version FROM pragma_user_version) FROM meta WHERE key = 'reset_at'"); assert(v === 6 && now - at >= left && now - at < left + 60, `reset_at ${now - at}`);
+      const [[now, at, v]] = sql(db, "SELECT CAST(strftime('%s','now') AS INTEGER), value, (SELECT user_version FROM pragma_user_version) FROM meta WHERE key = 'reset_at'"); assert(v === 7 && now - at >= left && now - at < left + 60, `reset_at ${now - at}`);
     }
+    // ストックのモニターが無い版（6）のデータベース：効いているモニターを残したまま、列だけを加える
+    sql(db, 'DROP TABLE monitors'); sql(db, 'CREATE TABLE monitors(user_id INTEGER PRIMARY KEY, flag INTEGER NOT NULL DEFAULT 0, flag_total INTEGER NOT NULL DEFAULT 0, mode INTEGER NOT NULL DEFAULT 0, mode_total INTEGER NOT NULL DEFAULT 0)');
+    sql(db, 'INSERT INTO monitors VALUES(9, 4000000000, 1800, 5, 3600)'); sql(db, 'PRAGMA user_version = 6'); const at6 = sql(db, "SELECT value FROM meta WHERE key = 'reset_at'");
+    await Promise.all([1, 2, 3].map(u => api(u, 'GET', 'hall'))); assert.deepEqual(sql(db, 'SELECT user_id, flag, flag_total, mode, mode_total, stock, stock_total FROM monitors'), [[9, 4000000000, 1800, 5, 3600, 0, 0]]);
+    assert.deepEqual(sql(db, "SELECT value, (SELECT user_version FROM pragma_user_version) FROM meta WHERE key = 'reset_at'"), [[at6[0][0], 7]], 'no reset'); sql(db, 'DELETE FROM monitors');
     // 解放処理が止まっていても、40分を過ぎた台には座れる
     await api(1, 'POST', 'start', { v: 2, no: 20 }); age(2405); assert.equal((await api(2, 'POST', 'start', { v: 2, no: 20 })).status, 200);
     // 同時に押しても、座れるのは1人だけ
