@@ -27,10 +27,13 @@ final class SlotServer {
     private const FREE = 'user_id = NULL, user_name = NULL, lease = NULL, played_at = NULL';
     private PDO $db;
     private bool $debug;
+    private string $path;
+    private bool $test = false;        // 試験用のデータベースか（メンテナンス中も遊べる）
+    private ?int $until = null;        // 試験を終える時刻（決まった時間のメンテナンスが終わる時）。無ければ、次の閉店まで
 
     // $debug：デバッグモード（手元用）。台の中身を返し、DEBUGメニュー（boost）を受け付ける。公開版では渡さない
     public function __construct(string $path, bool $debug = false) {
-        $this->debug = $debug;
+        $this->debug = $debug; $this->path = $path;
         if (!is_dir(dirname($path))) mkdir(dirname($path), 0770, true);
         $this->db = new PDO('sqlite:' . $path, null, null, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION, PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC]);
         $this->db->exec('PRAGMA busy_timeout=' . self::WAIT * 1000);
@@ -132,17 +135,52 @@ SQL);
         try { $r = $fn(); $this->db->exec('COMMIT'); return $r; } catch (Throwable $e) { $this->db->exec('ROLLBACK'); throw $e; }
     }
 
-    // メンテナンス：[いまがその時間か、いちばん近い過去の開始時刻]。時間が無い設定なら [false, 0]
-    private static function maintenance(): array {
+    // 決まった時間のメンテナンス：[いまがその時間か、いちばん近い過去の開始時刻、その終了時刻]。時間が無い設定なら [false, 0, 0]
+    private static function clock(): array {
         [$from, $to] = array_map('intval', explode('-', getenv('SLOT_MAINTENANCE') ?: self::MAINTENANCE));
-        if ($from >= $to) return [false, 0];
+        if ($from >= $to) return [false, 0, 0];
         $now = time(); $day = $now - ($now + 32400) % 86400; // 日本時間の今日の0時
         $start = $day + $from * 3600;
-        return $now < $start ? [false, $start - 86400] : [$now < $day + $to * 3600, $start];
+        $end = $day + $to * 3600;
+        return $now < $start ? [false, $start - 86400, $end - 86400] : [$now < $end, $start, $end];
     }
-    // 閉店（メンテナンスの開始）までの残り秒数。閉店中は 0、メンテナンスの時間が無い設定なら null。端末の時計は変えられるので、画面はこの値を基準にする
-    private static function closeIn(): ?int {
-        [$closed, $start] = self::maintenance();
+    // 手動のメンテナンスを始めた時刻。していなければ null
+    private function manual(): ?int { $r = $this->row("SELECT value FROM meta WHERE key = 'manual'"); return $r ? (int)$r['value'] : null; }
+    // 手動のメンテナンスを始める・終える（maintenance.php から呼ぶ）。始めた後にもう一度始めても、時刻は変えない
+    public function setManual(bool $on): void {
+        if ($on) $this->run("INSERT OR IGNORE INTO meta(key, value) VALUES('manual', ?)", [time()]); else $this->run("DELETE FROM meta WHERE key = 'manual'");
+    }
+    // [手動のメンテナンスを始めた時刻か null、決まった時間のメンテナンス中か、使用中の台の数]
+    public function status(): array { return [$this->manual(), self::clock()[0], (int)$this->row('SELECT COUNT(*) AS n FROM machines WHERE lease IS NOT NULL')['n']]; }
+    // メンテナンス：[いま遊べないか、決まった時間のメンテナンスの、いちばん近い過去の開始時刻]。試験用のデータベースでは、いつも遊べる
+    private function maintenance(): array {
+        [$closed, $start] = self::clock();
+        return [!$this->test && ($closed || $this->manual() !== null), $start];
+    }
+    // 試験用のデータベース（本物の台と記録に影響を残さないように、ファイルを分ける）。$create が false なら、まだ無い時は null
+    public function testServer(bool $create = false): ?self {
+        $path = $this->path . '.test';
+        if (!$create && !is_file($path)) return null;
+        $t = new self($path, $this->debug); $t->test = true;
+        [$closed, , $end] = self::clock();
+        if ($closed && $this->manual() === null) $t->until = $end;
+        return $t;
+    }
+    // 試験用の利用者の要求を、試験用のデータベースで受けるなら、それを返す。メンテナンス中が対象。
+    // 営業との切り替わりをまたいだ清算と、券の送り直しは、座った時・使った時のデータベースで受ける
+    private function testFor(string $route, $b, int $id, bool $closed): ?self {
+        if ($route === 'release') {
+            $lease = is_array($b) && is_string($b['lease'] ?? null) ? $b['lease'] : '';
+            return $this->row('SELECT 1 FROM machines WHERE lease = ? UNION ALL SELECT 1 FROM medals WHERE lease = ?', [$lease, $lease]) ? null : $this->testServer();
+        }
+        if (!$closed) return null;
+        if ($route === 'item' && is_array($b) && is_string($b['key'] ?? null) && $this->row('SELECT 1 FROM item_uses WHERE user_id = ? AND key = ?', [$id, $b['key']])) return null;
+        return $this->testServer(true);
+    }
+    // 閉店（メンテナンスの開始）までの残り秒数。閉店中は 0、メンテナンスの時間が無い設定なら null。決まった時間のメンテナンス中の試験では、営業を始めるまでの残り。端末の時計は変えられるので、画面はこの値を基準にする
+    private function closeIn(): ?int {
+        if ($this->until !== null) return max(0, $this->until - time());
+        [$closed, $start] = $this->maintenance();
         return $closed ? 0 : ($start ? max(1, $start + 86400 - time()) : null);
     }
     // 全台の設定を引く：SETTINGS の台数ちょうどになるように並べ、どの台がどの設定かだけを混ぜる
@@ -155,7 +193,7 @@ SQL);
     // 全体リセット：メンテナンスの時間に入ったら1日1回、全部の台を空けて、設定を引き直し、モードなどの内部の状態・回数・グラフ・当選履歴を消す。
     // ユーザーごとの累計（players）と大当たりの記録（wins）は残す。Cron が止まっていた時は、次に呼ばれた時に行う。行ったら true
     public function resetIfDue(): bool {
-        $start = self::maintenance()[1];
+        $start = $this->maintenance()[1];
         $due = fn() => (int)$this->row('SELECT value FROM meta WHERE key = ?', ['reset_at'])['value'] < $start;
         if (!$due()) return false;
         return $this->tx(function () use ($due): bool {
@@ -294,9 +332,11 @@ SQL);
     public function handle(string $method, string $route, $b, array $u): array {
         $id = (int)$u['id'];
         $this->resetIfDue();
-        $closed = self::maintenance()[0];
+        $closed = $this->maintenance()[0];
+        // tester：試験用の利用者。呼び出し側が、サーバーの設定で決めて付ける（本文の値は見ない）
+        if (($u['tester'] ?? null) === true && $test = $this->testFor($route, $b, $id, $closed)) return $test->handle($method, $route, $b, ['tester' => false] + $u);
         if ($method === 'GET' && $route === 'hall') {
-            return [200, ['maintenance' => $closed, 'closeIn' => self::closeIn(), 'machines' => array_map(fn($m) => ['no' => (int)$m['no'], 'games' => (int)$m['games'], 'big' => (int)$m['big'], 'reg' => (int)$m['reg'], 'user' => $m['user_name'],
+            return [200, ['maintenance' => $closed, 'closeIn' => $this->closeIn(), 'machines' => array_map(fn($m) => ['no' => (int)$m['no'], 'games' => (int)$m['games'], 'big' => (int)$m['big'], 'reg' => (int)$m['reg'], 'user' => $m['user_name'],
                 'me' => $m['lease'] !== null && (int)$m['user_id'] === $id], $this->rows('SELECT no, games, big, reg, user_id, user_name, lease FROM machines ORDER BY no'))]];
         }
         if ($method === 'GET' && $route === 'rules') return [200, array_replace(SlotEngine::RULES, ($b['v'] ?? null) === '3' ? [] : SlotEngine::FREE) + ['items' => self::ITEMS]];
@@ -320,7 +360,7 @@ SQL);
             : $this->rows('SELECT * FROM wins WHERE id > ? ORDER BY id LIMIT 20', [$since]);
         $wins = array_map(fn($w) => ['id' => (int)$w['id'], 'no' => (int)$w['no'], 'name' => $w['name'], 'type' => $w['type']], $rows);
         $last = $wins ? end($wins)['id'] : ($since < 0 ? (int)$this->row('SELECT COALESCE(MAX(id), 0) AS n FROM wins')['n'] : $since);
-        return [200, ['maintenance' => self::maintenance()[0], 'closeIn' => self::closeIn(), 'machine' => $this->view($no, $lease, $id), 'player' => $this->player($id), 'wins' => $wins, 'last' => $last]];
+        return [200, ['maintenance' => $this->maintenance()[0], 'closeIn' => $this->closeIn(), 'machine' => $this->view($no, $lease, $id), 'player' => $this->player($id), 'wins' => $wins, 'last' => $last]];
     }
     // $old：ゲームのセーブに残る、前からの累計。サーバーに累計が無い人の分だけ引き継ぐ。$medals：メダルの枚数をサーバーで持つ（v=3）
     private function start(int $no, int $id, string $name, $old, bool $medals): array {
@@ -340,7 +380,7 @@ SQL);
             return true;
         });
         $view = $this->view($no, $lease, $id);
-        return $ok ? [200, ['n' => 0, 'lease' => $lease, 'closeIn' => self::closeIn(), 'machine' => $view, 'player' => $this->player($id)]] : [409, ['error' => 'busy', 'machine' => $view]];
+        return $ok ? [200, ['n' => 0, 'lease' => $lease, 'closeIn' => $this->closeIn(), 'machine' => $view, 'player' => $this->player($id)]] : [409, ['error' => 'busy', 'machine' => $view]];
     }
     // 座っている本人の台。解放されたか、別の画面で座り直していれば null
     private function seat(int $no, string $lease, int $id): ?array {
@@ -414,7 +454,7 @@ SQL);
             $e->item($item);
             $this->store($no, $e, $extra);
             $kind = rtrim($item, '0..9'); $value = (int)substr($item, strlen($kind));
-            $left = fn(int $sec): int => min($sec, self::closeIn() ?? $sec); // 閉店で終わる
+            $left = fn(int $sec): int => min($sec, $this->closeIn() ?? $sec); // 閉店で終わる
             if ($kind === 'set' || $kind === 'high') { // 重ねず、最後の券だけが効く。値は、いつも元の設定から決める
                 $total = $left(self::SET_TIME);
                 $this->run('REPLACE INTO set_items(no, user_id, item, setting, until, total) VALUES(?, ?, ?, ?, ?, ?)', [$no, $id, $item, $kind === 'set' ? min(6, $m['base'] + $value) : random_int($value, 6), time() + $total, $total]);
