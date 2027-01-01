@@ -49,7 +49,7 @@ $games = filter_var($argv[1] ?? 500000000, FILTER_VALIDATE_INT, ['options' => ['
 $seed = filter_var($argv[2] ?? 1, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1, 'max_range' => 1000000]]);
 if ($games === false || $seed === false) { fwrite(STDERR, "使い方: php tools/measure.php [ゲーム数（10000以上）] [乱数の種（1〜1000000）]\n"); exit(2); }
 
-$source = __DIR__ . '/measure.rs'; $dir = __DIR__ . '/../.local/measure'; $exe = $dir . '/measure' . (PHP_OS_FAMILY === 'Windows' ? '.exe' : '');
+$source = __DIR__ . '/measure.rs'; $dir = sys_get_temp_dir() . '/slotserver-measure'; $exe = $dir . '/measure' . (PHP_OS_FAMILY === 'Windows' ? '.exe' : '');
 if (!is_file($exe) || filemtime($exe) < filemtime($source)) {
     if (!is_dir($dir) && !mkdir($dir, 0777, true)) fail("フォルダーを作れません: $dir");
     $p = proc_open(['rustc', '-C', 'opt-level=3', '-C', 'target-cpu=native', '--edition', '2021', '-o', $exe, $source], [], $pipes) ?: fail('rustc を起動できません');

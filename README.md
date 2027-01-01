@@ -128,6 +128,8 @@ WonderDungeon では `api/slot/` の下に置かれ、すべてログイン（`X
 3. `php tools/make_vectors.php` で照合用データを作り直し、下の「テスト」を実行します。
 4. WonderDungeon に、変えた値を知らせます。説明画面は `GET rules` の項目を直接使うので、`RULES` の項目の名前や形を変える時は、変える前に知らせます。`docs/slot-spec.md` の数値と、画面の説明文に直接書かれた数値は、WonderDungeon で直します。
 
+`measure.rs` をコンパイルしたプログラムは、OS の一時フォルダー（環境変数 `TEMP`）の `slotserver-measure` に作ります。消えても、次に測る時に作り直します。
+
 `measure.php` は、測る前に毎回、同じ乱数で `SlotEngine.php` と `measure.rs` の結果が一致することを確かめ、違えば止まります。確率の値だけでなく規則（計算の処理）を変えた時は、`measure.rs` も同じように直します。測るのは、3枚掛けで役を取りこぼさず、光った後の純ハズレでボーナスを1回目に揃える人の値です。どの道具も、サーバーへの設置は不要です。
 
 ## データベース
